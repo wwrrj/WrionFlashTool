@@ -536,6 +536,16 @@ def flash_dynamic_partitions(
     try:
         total = len(profile.dynamic_partitions)
         for index, part in enumerate(profile.dynamic_partitions, start=1):
+            target = f"{part.name}{profile.slot_suffix}"
+            if profile.post_flash_id and is_separate_id_partition(part.name):
+                print(
+                    f"  ├─ [{index}/{total}] 跳过 {part.name} "
+                    "（由独立 ID 补丁刷入，避免覆盖）"
+                )
+                logger.write(
+                    f"skipped placeholder {part.name}; ID patch is applied separately"
+                )
+                continue
             dat = profile.super_dir / f"{part.name}.new.dat"
             sparse = profile.work_dir / f"{part.name}.img"
             print(f"  ├─ [{index}/{total}] 转换 {part.name} DAT → sparse")
