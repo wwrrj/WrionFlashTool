@@ -29,6 +29,57 @@ class FlashError(Exception):
 ChooseFn = Callable[[str, list[str]], int]
 ConfirmFn = Callable[[str], str]
 
+# Xiaomi/ColorOS fastbootd raises EOVERFLOW ("Value too large for defined data type")
+# when auto-resizing tiny logical partitions such as placeholder mi_ext (~136KiB).
+MIN_LOGICAL_FLASH_BYTES = 1024 * 1024
+_SMALL_LOGICAL_RECREATE_BYTES = 8 * 1024 * 1024
+_LOGICAL_BLOCK_BYTES = 4096
+
+
+def logical_flash_size(out_size: int, pad_to_bytes: int | None = None) -> int:
+    """Return the size we actually flash/create, padded up for tiny dynamic partitions."""
+    size = max(int(out_size), int(pad_to_bytes or 0))
+    if size < MIN_LOGICAL_FLASH_BYTES:
+        size = MIN_LOGICAL_FLASH_BYTES
+    if size % _LOGICAL_BLOCK_BYTES:
+        size += _LOGICAL_BLOCK_BYTES - (size % _LOGICAL_BLOCK_BYTES)
+    return size
+
+
+def logical_size_for_sparse_payload(logical_size: int, sparse_bytes: int) -> int:
+    """Leave enough logical space for fastbootd to accept the encoded sparse payload."""
+    if sparse_bytes <= logical_size:
+        return logical_size
+    return logical_flash_size(sparse_bytes + _LOGICAL_BLOCK_BYTES)
+
+
+def is_overflow_flash_error(text: str) -> bool:
+    lowered = (text or "").lower()
+    return "value too large" in lowered or "eoverflow" in lowered
+
+
+def recreate_logical_partition(session: DeviceSession, name: str, size_bytes: int) -> None:
+    """Delete and recreate a dynamic logical partition so flash can resize cleanly."""
+    session.run_fastboot(
+        ["delete-logical-partition", name],
+        label=f"delete-logical-partition {name}",
+        show_output=True,
+        allow_failure=True,
+    )
+    result = session.run_fastboot(
+        ["create-logical-partition", name, str(size_bytes)],
+        label=f"create-logical-partition {name} {size_bytes}",
+        show_output=True,
+        allow_failure=True,
+    )
+    if result.code != 0:
+        session.logger.write(f"create-logical-partition {name} failed: {result.text}")
+
+
+def is_separate_id_partition(name: str) -> bool:
+    """True when this dynamic partition is supplied by a post-flash ID zip, not the ROM stub."""
+    return name.strip().lower() == "mi_ext"
+
 
 def _flashed_partitions(text: str) -> list[str]:
     return re.findall(r"Partition\s+(\S+)\s+flashed successfully", text or "", flags=re.I)
@@ -405,10 +456,7 @@ def _create_logical_partitions_from_profile(
     suffix = profile.slot_suffix or "_a"
     for part in profile.dynamic_partitions:
         name = f"{part.name}{suffix}"
-        size = part.pad_to_bytes or part.dat_bytes
-        # round up to 4K
-        if size % 4096:
-            size += 4096 - (size % 4096)
+        size = logical_flash_size(part.pad_to_bytes or part.dat_bytes)
         session.run_fastboot(
             ["delete-logical-partition", name],
             label=f"delete-logical-partition {name}",
@@ -427,6 +475,46 @@ def _create_logical_partitions_from_profile(
         else:
             logger.write(f"create logical {name} failed: {result.text}")
     return ok_any
+
+
+def flash_dynamic_partition_image(
+    session: DeviceSession,
+    partition: str,
+    image: Path,
+    logger: Logger,
+    *,
+    logical_size: int,
+) -> None:
+    """Flash one dynamic partition, recreating tiny logicals and retrying EOVERFLOW."""
+    small = logical_size <= _SMALL_LOGICAL_RECREATE_BYTES
+    if small:
+        recreate_logical_partition(session, partition, logical_size)
+    result = session.run_fastboot(
+        ["flash", partition, str(image)],
+        label=f"刷入 {partition}",
+        show_output=True,
+        allow_failure=True,
+    )
+    if result.code == 0:
+        return
+    text = result.text or ""
+    if is_overflow_flash_error(text) or small:
+        retry_size = max(logical_size, MIN_LOGICAL_FLASH_BYTES)
+        print("  │  逻辑分区写入失败，正在重建后重试…")
+        logger.write(f"retry flash {partition} after logical recreate: {text}")
+        recreate_logical_partition(session, partition, retry_size)
+        result = session.run_fastboot(
+            ["flash", partition, str(image)],
+            label=f"刷入 {partition}（重试）",
+            show_output=True,
+            allow_failure=True,
+        )
+        if result.code == 0:
+            return
+        text = result.text or ""
+    raise DeviceError(
+        f"刷入 {partition} 失败（{result.code}）：flash {partition} {image}\n{text}"
+    )
 
 
 def flash_dynamic_partitions(
@@ -451,7 +539,7 @@ def flash_dynamic_partitions(
             dat = profile.super_dir / f"{part.name}.new.dat"
             sparse = profile.work_dir / f"{part.name}.img"
             print(f"  ├─ [{index}/{total}] 转换 {part.name} DAT → sparse")
-            convert_dat_to_sparse(
+            flashed_size = convert_dat_to_sparse(
                 profile,
                 session,
                 part.name,
@@ -460,11 +548,12 @@ def flash_dynamic_partitions(
                 part.pad_to_bytes,
                 logger,
             )
-            target = f"{part.name}{profile.slot_suffix}"
-            session.run_fastboot(
-                ["flash", target, str(sparse)],
-                label=f"刷入 {target}",
-                show_output=True,
+            flash_dynamic_partition_image(
+                session,
+                target,
+                sparse,
+                logger,
+                logical_size=flashed_size,
             )
             for junk in (sparse, profile.work_dir / f"{part.name}.raw.img"):
                 try:
