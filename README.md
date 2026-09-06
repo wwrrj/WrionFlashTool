@@ -50,7 +50,7 @@ python tools\generate_profile.py `
   --note "首次刷入会清空全部用户数据"
 ```
 
-脚本会扫描 `images/*.img` 和 `super/*.new.dat`，读取 `transfer.list` 计算动态分区大小，将当天日期写入 `build_date`，生成 `META-INF/com/android/flash_profile.toml`，并执行完整性校验。已有配置默认不会覆盖，确认重建时添加 `--force`。
+脚本会扫描 `images/*.img` 和 `super/*.new.dat`，读取 `transfer.list` 计算动态分区大小，将当天日期写入 `build_date`，生成 `META-INF/com/android/flash_profile.toml`，并执行完整性校验。空 super 既可使用旧版 `super_empty*.img`，也可只提供 `super/super_empty.new.dat` 与 `super_empty.transfer.list`；DAT 会在运行时还原为临时刷写源。已有配置默认不会覆盖，确认重建时添加 `--force`。
 
 无法可靠判断的镜像会导致生成失败。使用显式映射解决，不能依赖猜测：
 
