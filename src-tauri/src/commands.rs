@@ -173,26 +173,21 @@ pub async fn run_diagnostics_cmd(
     let mut session = DeviceSession::new(profile.fastboot(), profile.adb(), logger, false);
     session.serial = chosen_serial;
 
-    let chosen_serial = session.serial.clone();
-    let report = flash_gather_env(&profile, &mut session, chosen_serial.as_deref())
-        .map_err(|e| e.to_string())?;
-
-    if report.is_userspace {
-        session
-            .run_fastboot(
-                &["reboot", "bootloader"],
-                Some("从 fastbootd 返回 bootloader"),
-                false,
-            )
-            .map_err(|e| e.to_string())?;
-        if !session.dry_run {
-            session
-                .wait_for_mode(false, 90)
-                .map_err(|e| e.to_string())?;
+    // 读取机型、super 容量和防回滚版本；开机/Recovery 状态的手机会先重启到 bootloader
+    tokio::task::spawn_blocking(move || -> anyhow::Result<EnvReport> {
+        let chosen_serial = session.serial.clone();
+        let report = flash_gather_env(&profile, &mut session, chosen_serial.as_deref())?;
+        if report.is_userspace {
+            session.run_fastboot(&["reboot", "bootloader"], Some("从 fastbootd 返回 bootloader"), false)?;
+            if !session.dry_run {
+                session.wait_for_mode(false, 90)?;
+            }
         }
-    }
-
-    Ok(report)
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[command]
