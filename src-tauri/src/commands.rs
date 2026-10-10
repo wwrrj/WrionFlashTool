@@ -321,6 +321,23 @@ pub async fn run_root_flash_cmd(
     Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted })
 }
 
+/// 刷机包目录（及其上一层）里文件名像 ID 补丁的 .zip / .img，供界面快速选择。
+#[command]
+pub async fn id_candidates_cmd(rom_root: Option<String>) -> Result<Vec<String>, String> {
+    let profile = get_active_profile(rom_root.as_deref(), None)?;
+    let mut dirs = vec![profile.rom_root.clone()];
+    if let Some(parent) = profile.rom_root.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    let mut found: Vec<String> = dirs
+        .iter()
+        .flat_map(|d| crate::idflash::discover_id_candidates(d))
+        .map(|p| p.display().to_string())
+        .collect();
+    found.dedup();
+    Ok(found)
+}
+
 #[command]
 pub async fn run_id_flash_cmd(
     app: AppHandle,

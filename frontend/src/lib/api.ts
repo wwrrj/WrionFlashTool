@@ -131,8 +131,15 @@ export const api = {
     await wait(1200);
     return { log_path: 'preview.log', rebooted: args.reboot };
   },
-  runIdFlash: (args: { chosenSerial: string | null; idFile: string; reboot: boolean }): Promise<FlashOutcome> =>
-    invoke('run_id_flash_cmd', { ...args, formatData: false, confirmWord: 'ID' }),
+  runIdFlash: async (args: { chosenSerial: string | null; idFile: string; reboot: boolean; formatData?: boolean }): Promise<FlashOutcome> => {
+    if (isTauri()) return invoke('run_id_flash_cmd', { formatData: false, ...args, confirmWord: 'ID' });
+    const steps = ['连接手机', '校验机型', '进入 Fastbootd', '刷入 mi_ext', ...(args.formatData ? ['清除数据'] : []), ...(args.reboot ? ['重启手机'] : [])];
+    await simulateExpand('id', steps);
+    return { log_path: 'preview-id.log', rebooted: args.reboot };
+  },
+  /** 刷机包目录里文件名像 ID 补丁的文件。 */
+  idCandidates: (): Promise<string[]> =>
+    isTauri() ? invoke('id_candidates_cmd', {}) : Promise.resolve(['E:\\latest=rom\\shennong_ID_mi_ext.zip']),
   runRootFlash: (args: { chosenSerial: string | null; imagePath: string; target: string; reboot: boolean }): Promise<FlashOutcome> =>
     invoke('run_root_flash_cmd', { ...args, confirmWord: 'ROOT' }),
 
