@@ -20,6 +20,31 @@ pub struct PartInfo {
     pub lines: Vec<String>,
 }
 
+/// 读取扩容方案的步骤。
+pub const PLAN_STEPS: &[&str] = &["连接手机", "刷入包内 Recovery", "等待进入 Recovery", "准备分区工具", "读取分区表"];
+/// 执行扩容的步骤（会重新进入 Recovery 并再次读取分区表）。
+pub const APPLY_STEPS: &[&str] = &[
+    "连接手机", "刷入包内 Recovery", "等待进入 Recovery", "准备分区工具", "读取分区表",
+    "备份分区表", "清除数据", "重写分区表", "格式化 userdata",
+];
+/// 恢复官方分区表的步骤。
+pub const RESTORE_STEPS: &[&str] = &[
+    "检查备份", "连接手机", "刷入包内 Recovery", "等待进入 Recovery", "准备分区工具",
+    "写入官方分区表", "核对分区范围", "清除数据",
+];
+
+/// 推送给前端的 `expand_progress` 事件。
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpandProgress {
+    /// "plan" | "apply" | "restore"
+    pub phase: &'static str,
+    pub steps: &'static [&'static str],
+    /// 当前步骤序号（从 0 开始）；等于 steps.len() 表示全部完成。
+    pub current: usize,
+    /// 当前步骤的补充说明，例如等待时长。
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExpandPlan {
     pub disk: String,
@@ -46,6 +71,8 @@ pub struct ExpandSession {
     pub sgdisk_cmd: String,
     pub adb_serial: Option<String>,
     pub fastboot_serial: Option<String>,
+    phase: Option<(&'static str, &'static [&'static str])>,
+    current: std::cell::Cell<usize>,
 }
 
 impl ExpandSession {
@@ -68,7 +95,44 @@ impl ExpandSession {
             sgdisk_cmd: "sgdisk".to_string(),
             adb_serial: None,
             fastboot_serial: None,
+            phase: None,
+            current: std::cell::Cell::new(0),
         })
+    }
+
+    /// 开始一个带进度的阶段，之后用 [`mark`](Self::mark) 推进。
+    pub fn begin(&mut self, phase: &'static str, steps: &'static [&'static str]) {
+        self.phase = Some((phase, steps));
+        self.current.set(0);
+        self.emit_progress(None);
+    }
+
+    /// 进入名为 `step` 的步骤；不属于当前阶段的步骤会被忽略。
+    fn mark(&self, step: &str) {
+        let Some((_, steps)) = self.phase else { return };
+        if let Some(index) = steps.iter().position(|s| *s == step) {
+            self.current.set(index);
+            self.emit_progress(None);
+        }
+    }
+
+    /// 更新当前步骤的补充说明（不改变步骤）。
+    fn detail(&self, text: String) {
+        self.emit_progress(Some(text));
+    }
+
+    /// 标记当前阶段全部完成。
+    pub fn finish(&self) {
+        if let Some((_, steps)) = self.phase {
+            self.current.set(steps.len());
+            self.emit_progress(None);
+        }
+    }
+
+    fn emit_progress(&self, detail: Option<String>) {
+        if let Some((phase, steps)) = self.phase {
+            self.logger.emit("expand_progress", ExpandProgress { phase, steps, current: self.current.get(), detail });
+        }
     }
 
     pub fn adb_run(&self, args: &[&str], allow_fail: bool) -> Result<String> {
@@ -147,6 +211,7 @@ impl ExpandSession {
             if !self.fastboot_devices()?.is_empty() {
                 return Ok(());
             }
+            self.detail(format!("等待手机进入 Fastboot… 已等待 {} 秒", start.elapsed().as_secs()));
             std::thread::sleep(Duration::from_secs(1));
         }
         bail!("等待设备进入 fastboot 超时")
@@ -158,6 +223,7 @@ impl ExpandSession {
             if self.adb_transport_state() == "recovery" {
                 return Ok(());
             }
+            self.detail(format!("等待手机进入 Recovery… 已等待 {} 秒", start.elapsed().as_secs()));
             std::thread::sleep(Duration::from_secs(1));
         }
         bail!("等待包内 Recovery ADB 超时")
@@ -189,10 +255,12 @@ impl ExpandSession {
         self.logger
             .write("包内 Recovery 已刷入，正在重启到 Recovery");
         self.fb_run(&["reboot", "recovery"], false)?;
+        self.mark("等待进入 Recovery");
         self.wait_for_recovery()
     }
 
     pub fn ensure_recovery(&mut self) -> Result<()> {
+        self.mark("连接手机");
         let state = self.adb_transport_state();
         if state == "recovery" {
             self.logger
@@ -218,6 +286,7 @@ impl ExpandSession {
             std::thread::sleep(Duration::from_secs(2));
             self.wait_for_fastboot()?;
         }
+        self.mark("刷入包内 Recovery");
         self.flash_package_recovery()?;
 
         let dev_out = self
@@ -236,6 +305,7 @@ impl ExpandSession {
     }
 
     pub fn init_sgdisk(&mut self) -> Result<()> {
+        self.mark("准备分区工具");
         let probe = self.adb_shell("command -v sgdisk >/dev/null 2>&1 && sgdisk --version >/dev/null 2>&1 && echo SGDISK_OK", true).unwrap_or_default();
         if probe.contains("SGDISK_OK") {
             self.sgdisk_cmd = "sgdisk".to_string();
@@ -338,6 +408,7 @@ impl ExpandSession {
     }
 
     pub fn build_plan(&self) -> Result<ExpandPlan> {
+        self.mark("读取分区表");
         let print_text = self.adb_shell(
             &format!("{} --print {}", self.sgdisk_cmd, self.cfg.disk),
             false,
@@ -449,6 +520,8 @@ impl ExpandSession {
         self.logger
             .write(&format!("正在备份 GPT 到：{:?}", out_dir));
 
+        self.mark("备份分区表");
+        self.logger.write("正在导出 GPT 分区表…");
         let remote_gpt = "/tmp/harusora-gpt-before.bin";
         let _ = self.adb_shell(
             &format!(
@@ -496,6 +569,7 @@ impl ExpandSession {
 
         // Run every destructive operation as a separate command so the user
         // can identify the exact failing step in the log.
+        self.mark("清除数据");
         self.logger.write("步骤 1/9：卸载 /data");
         let _ = self.adb_shell("umount -l /data", true);
         self.logger.write("步骤 2/9：卸载 /metadata");
@@ -533,7 +607,9 @@ impl ExpandSession {
                 plan.disk,
             ),
             ];
+        self.mark("重写分区表");
         for (index, command) in commands.iter().enumerate() {
+            self.detail(format!("分区表操作 {}/{}", index + 1, commands.len()));
             self.logger
                 .write(&format!("步骤 {}/9：执行 GPT 操作 {}", index + 5, command));
             let output = self.adb_shell(command, false)?;
@@ -541,6 +617,7 @@ impl ExpandSession {
                 .write(&format!("GPT 操作 {} 输出：{}", index + 1, output));
         }
 
+        self.mark("格式化 userdata");
         self.logger.write("步骤 9/9：格式化新 userdata");
         let _ = self.adb_shell("twrp wipe data", true);
 
@@ -571,6 +648,7 @@ impl ExpandSession {
         let remote_gpt = "/tmp/harusora-gpt-restore.bin";
         self.adb_run(&["push", &gpt_bin.display().to_string(), remote_gpt], false)?;
 
+        self.mark("写入官方分区表");
         self.logger.write("正在通过 sgdisk 恢复官方 GPT…");
         let cmd = format!(
             "{} --load-backup={} {}",

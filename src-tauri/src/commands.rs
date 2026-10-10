@@ -4,7 +4,7 @@ use tauri::{AppHandle, command};
 
 use crate::config::{load_profile, resolve_profile_path, FlashProfile};
 use crate::device::{DeviceSession, EnvReport};
-use crate::expand::{ExpandPlan, ExpandSession};
+use crate::expand::{ExpandPlan, ExpandSession, APPLY_STEPS, PLAN_STEPS, RESTORE_STEPS};
 use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env};
 use crate::idflash::run_id_flash;
 use crate::logger::Logger;
@@ -305,9 +305,12 @@ pub async fn get_expand_plan_cmd(
     let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
 
     tokio::task::spawn_blocking(move || {
+        session.begin("plan", PLAN_STEPS);
         session.ensure_recovery()?;
         session.init_sgdisk()?;
-        session.build_plan()
+        let plan = session.build_plan()?;
+        session.finish();
+        Ok::<_, anyhow::Error>(plan)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -332,10 +335,13 @@ pub async fn apply_expand_cmd(
     let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
 
     let backup_dir = tokio::task::spawn_blocking(move || {
+        session.begin("apply", APPLY_STEPS);
         session.ensure_recovery()?;
         session.init_sgdisk()?;
         let plan = session.build_plan()?;
-        session.apply_expand(&plan)
+        let backup = session.apply_expand(&plan)?;
+        session.finish();
+        Ok::<_, anyhow::Error>(backup)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -376,7 +382,10 @@ pub async fn restore_backup_cmd(
     let b_path = PathBuf::from(backup_dir);
 
     tokio::task::spawn_blocking(move || {
-        session.restore_official(&b_path)
+        session.begin("restore", RESTORE_STEPS);
+        session.restore_official(&b_path)?;
+        session.finish();
+        Ok::<_, anyhow::Error>(())
     })
     .await
     .map_err(|e| e.to_string())?
