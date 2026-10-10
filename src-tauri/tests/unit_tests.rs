@@ -171,3 +171,60 @@ fn test_build_physical_super_sparse_from_raw_prefix() {
     assert_eq!(restored.len(), 16384);
     assert_eq!(&restored[4096..4100], b"gDla");
 }
+
+fn write_rom_zip(path: &std::path::Path, prefix: &str) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.start_file(format!("{prefix}META-INF/com/android/flash_profile.toml"), opts).unwrap();
+    zip.write_all(b"[package]\nname = \"Test ROM\"\n[device]\ndisplay_name = \"Test Phone\"\ncodenames = [\"alpha\", \"beta\"]\n").unwrap();
+    zip.add_directory(format!("{prefix}images/"), opts).unwrap();
+    zip.start_file(format!("{prefix}images/boot.img"), opts).unwrap();
+    zip.write_all(&[7u8; 300_000]).unwrap();
+    zip.finish().unwrap();
+}
+
+#[test]
+fn test_rom_zip_inspect_and_extract() {
+    use harusora_flash_tool_lib::rompkg::{default_dest, extract_package, inspect_package};
+    let dir = tempdir().unwrap();
+    for prefix in ["", "Wrapped/"] {
+        let zip_path = dir.path().join(format!("rom{}.zip", prefix.len()));
+        write_rom_zip(&zip_path, prefix);
+
+        let info = inspect_package(&zip_path).unwrap();
+        assert_eq!(info.package_name, "Test ROM");
+        assert_eq!(info.codenames, vec!["alpha", "beta"]);
+        assert_eq!(info.file_count, 2);
+        assert!(!info.already_extracted);
+
+        let dest = default_dest(&zip_path);
+        let root = extract_package(&zip_path, &dest, &mut |_| {}).unwrap();
+        assert_eq!(std::fs::metadata(root.join("images/boot.img")).unwrap().len(), 300_000);
+        assert!(root.join("META-INF/com/android/flash_profile.toml").is_file());
+        assert!(inspect_package(&zip_path).unwrap().already_extracted);
+        // 已完整解压时直接复用
+        extract_package(&zip_path, &dest, &mut |_| panic!("不应重新解压")).unwrap();
+    }
+}
+
+#[test]
+fn test_rom_zip_rejects_foreign_dir_and_non_rom() {
+    use harusora_flash_tool_lib::rompkg::{extract_package, inspect_package};
+    let dir = tempdir().unwrap();
+    let zip_path = dir.path().join("rom.zip");
+    write_rom_zip(&zip_path, "");
+
+    let foreign = dir.path().join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::write(foreign.join("keep.txt"), "x").unwrap();
+    assert!(extract_package(&zip_path, &foreign, &mut |_| {}).is_err());
+    assert!(foreign.join("keep.txt").is_file());
+
+    let other = dir.path().join("other.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&other).unwrap());
+    zip.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.finish().unwrap();
+    assert!(inspect_package(&other).is_err());
+}
+

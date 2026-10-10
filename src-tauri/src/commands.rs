@@ -9,6 +9,77 @@ use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_en
 use crate::idflash::run_id_flash;
 use crate::logger::Logger;
 use crate::rootflash::flash_root_image;
+use crate::config::find_rom_root;
+use crate::rompkg::{self, PackageInfo};
+use tauri::Emitter;
+
+#[command]
+pub async fn inspect_package_cmd(zip_path: String) -> Result<PackageInfo, String> {
+    tokio::task::spawn_blocking(move || rompkg::inspect_package(Path::new(&zip_path)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// 解压刷机包并把解压目录设为当前 ROM 根目录，返回该目录。
+#[command]
+pub async fn extract_package_cmd(
+    app: AppHandle,
+    zip_path: String,
+    dest_dir: Option<String>,
+) -> Result<String, String> {
+    let zip = PathBuf::from(zip_path);
+    let dest = dest_dir
+        .filter(|d| !d.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| rompkg::default_dest(&zip));
+    let root = tokio::task::spawn_blocking(move || {
+        rompkg::extract_package(&zip, &dest, &mut |p| {
+            let _ = app.emit("extract_progress", p);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    rompkg::set_active_root(Some(root.clone()));
+    Ok(root.display().to_string())
+}
+
+/// 直接使用已解压的 ROM 目录（选到其子目录或上一层目录也能识别）。
+#[command]
+pub async fn use_rom_dir_cmd(dir: String) -> Result<String, String> {
+    let picked = PathBuf::from(&dir);
+    let root = find_rom_root(Some(&picked))
+        .or_else(|| {
+            // 选到了 ROM 的上一层目录：只有一个子目录是 ROM 时自动进入
+            let found: Vec<PathBuf> = std::fs::read_dir(&picked).ok()?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.join(crate::config::DEFAULT_PROFILE_REL).is_file())
+                .collect();
+            (found.len() == 1).then(|| found[0].clone())
+        })
+        .ok_or_else(|| format!(
+            "这个文件夹里没有找到刷机配置（{}）。\n请选择 ROM 解压后的根目录，或直接选择 .zip 刷机包。",
+            crate::config::DEFAULT_PROFILE_REL.replace('/', "\\")
+        ))?;
+    // 先完整加载一次配置，有错误立即提示，不切换当前刷机包
+    get_active_profile(Some(&root.display().to_string()), None)?;
+    let root = root.canonicalize().unwrap_or(root);
+    rompkg::set_active_root(Some(root.clone()));
+    Ok(root.display().to_string())
+}
+
+#[command]
+pub async fn dest_free_space_cmd(dest: String) -> Result<Option<u64>, String> {
+    Ok(rompkg::free_space(Path::new(&dest)))
+}
+
+#[command]
+pub async fn cancel_extract_cmd() -> Result<(), String> {
+    rompkg::request_cancel();
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceSummary {
@@ -18,7 +89,8 @@ pub struct DeviceSummary {
 }
 
 fn get_active_profile(rom_root: Option<&str>, profile_path: Option<&str>) -> Result<FlashProfile, String> {
-    let r_path = rom_root.map(Path::new);
+    let active = if rom_root.is_none() && profile_path.is_none() { rompkg::active_root() } else { None };
+    let r_path = rom_root.map(Path::new).or(active.as_deref());
     let p_path = profile_path.map(Path::new);
     let (root, resolved_p) = resolve_profile_path(r_path, p_path).map_err(|e| e.to_string())?;
     load_profile(&root, &resolved_p).map_err(|e| e.to_string())
