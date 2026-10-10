@@ -9,6 +9,7 @@ use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_en
 use crate::idflash::run_id_flash;
 use crate::logger::Logger;
 use crate::rootflash::flash_root_image;
+use crate::backup::{self, BackupInfo};
 use crate::config::find_rom_root;
 use crate::rompkg::{self, PackageInfo};
 use tauri::Emitter;
@@ -350,23 +351,34 @@ pub async fn apply_expand_cmd(
     Ok(backup_dir.display().to_string())
 }
 
+fn expansion_of(profile: &FlashProfile) -> Result<&crate::config::ExpansionConfig, String> {
+    profile.expansion.as_ref().ok_or_else(|| "当前配置未启用物理扩容".to_string())
+}
+
 #[command]
-pub async fn list_backups_cmd(
-    app: AppHandle,
-    rom_root: Option<String>,
-) -> Result<Vec<String>, String> {
+pub async fn list_backups_cmd(rom_root: Option<String>) -> Result<Vec<BackupInfo>, String> {
     let profile = get_active_profile(rom_root.as_deref(), None)?;
-    let logger = Logger::new(Some(app));
-    let session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
-    let backups = session.list_backups();
-    Ok(backups.into_iter().map(|p| p.display().to_string()).collect())
+    let cfg = expansion_of(&profile)?.clone();
+    tokio::task::spawn_blocking(move || backup::list_backups(&cfg))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 检查用户选择的备份（zip 或目录）是否能用于当前刷机包。
+#[command]
+pub async fn inspect_backup_cmd(rom_root: Option<String>, backup_path: String) -> Result<BackupInfo, String> {
+    let profile = get_active_profile(rom_root.as_deref(), None)?;
+    let cfg = expansion_of(&profile)?.clone();
+    tokio::task::spawn_blocking(move || backup::inspect_backup(Path::new(&backup_path), &cfg))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[command]
 pub async fn restore_backup_cmd(
     app: AppHandle,
     rom_root: Option<String>,
-    backup_dir: String,
+    backup_path: String,
     confirm_word: String,
 ) -> Result<String, String> {
     let profile = get_active_profile(rom_root.as_deref(), None)?;
@@ -379,7 +391,7 @@ pub async fn restore_backup_cmd(
     let mut logger = Logger::new(Some(app));
     let _ = logger.start(&profile.logs_dir, "harusora-restore").map_err(|e| e.to_string())?;
     let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
-    let b_path = PathBuf::from(backup_dir);
+    let b_path = PathBuf::from(backup_path);
 
     tokio::task::spawn_blocking(move || {
         session.begin("restore", RESTORE_STEPS);

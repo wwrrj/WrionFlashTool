@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::backup::{self, BackupInfo};
 use crate::config::{ExpansionConfig, FlashProfile};
 use crate::device::run_process;
 use crate::logger::Logger;
@@ -504,56 +505,60 @@ impl ExpandSession {
         })
     }
 
+    /// 导出 GPT 并打包成 zip 备份，校验通过后才返回；任何一步失败都会中止扩容。
     pub fn create_backup(&self, plan: &ExpandPlan) -> Result<PathBuf> {
-        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let now = Local::now();
         let dev_name = if self.device.is_empty() {
             "unknown-device"
         } else {
             &self.device
         };
-        let out_dir = self
-            .cfg
-            .backup_dir
-            .join(format!("{}-super-expand-{}", dev_name, stamp));
-        std::fs::create_dir_all(&out_dir)?;
+        let zip_path = self.cfg.backup_dir.join(format!(
+            "{}-super-expand-{}.zip",
+            dev_name,
+            now.format("%Y%m%d-%H%M%S")
+        ));
 
-        self.logger
-            .write(&format!("正在备份 GPT 到：{:?}", out_dir));
+        let staging = self.profile.work_dir.join("gpt-backup");
+        std::fs::create_dir_all(&staging)?;
+        let local_gpt = staging.join(backup::GPT_FILE);
+        let _ = std::fs::remove_file(&local_gpt);
 
         self.mark("备份分区表");
         self.logger.write("正在导出 GPT 分区表…");
         let remote_gpt = "/tmp/harusora-gpt-before.bin";
-        let _ = self.adb_shell(
+        self.adb_shell(
             &format!(
                 "{cmd} --backup={remote} {disk}",
                 cmd = self.sgdisk_cmd,
                 remote = remote_gpt,
                 disk = plan.disk
             ),
-            true,
-        );
-        let _ = self.adb_run(
-            &[
-                "pull",
-                remote_gpt,
-                &out_dir.join("gpt-sda-before.bin").display().to_string(),
-            ],
-            true,
-        );
+            false,
+        )?;
+        self.adb_run(&["pull", remote_gpt, &local_gpt.display().to_string()], false)?;
         let _ = self.adb_shell(&format!("rm -f {}", remote_gpt), true);
+        let gpt = std::fs::read(&local_gpt)
+            .map_err(|e| anyhow!("读取导出的 GPT 失败：{}，已停止扩容", e))?;
 
-        // Save plan.txt
         let plan_content = format!(
-            "disk={}\ndevice={}\nsector_bytes={}\ntarget_bytes={}\ntarget_sectors={}\nsuper_old={}-{}\nsuper_new={}-{}\nuserdata_old={}-{}\nuserdata_new={}-{}\n",
-            plan.disk, dev_name, plan.sector_bytes, plan.target_bytes, plan.target_sectors,
+            "disk={}\ndevice={}\ncreated={}\nsector_bytes={}\ntarget_bytes={}\ntarget_sectors={}\nsuper_old={}-{}\nsuper_new={}-{}\nuserdata_old={}-{}\nuserdata_new={}-{}\n",
+            plan.disk, dev_name, now.format("%Y-%m-%d %H:%M"), plan.sector_bytes, plan.target_bytes, plan.target_sectors,
             plan.super_info.first, plan.super_info.last,
             plan.super_info.first, plan.new_super_last,
             plan.userdata_info.first, plan.userdata_info.last,
             plan.new_userdata_first, plan.userdata_info.last
         );
-        std::fs::write(out_dir.join("plan.txt"), plan_content)?;
+        backup::write_backup_zip(&zip_path, &gpt, &plan_content)?;
+        let _ = std::fs::remove_dir_all(&staging);
 
-        Ok(out_dir)
+        let check = backup::inspect_backup(&zip_path, &self.cfg);
+        if !check.supported {
+            bail!("GPT 备份校验失败，已停止扩容：{}", check.problems.join("；"));
+        }
+        self.logger
+            .write(&format!("GPT 备份已保存并校验通过：{:?}", zip_path));
+        Ok(zip_path)
     }
 
     pub fn apply_expand(&mut self, plan: &ExpandPlan) -> Result<PathBuf> {
@@ -624,29 +629,38 @@ impl ExpandSession {
         Ok(backup_dir)
     }
 
-    pub fn list_backups(&self) -> Vec<PathBuf> {
-        let mut list = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&self.cfg.backup_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() && p.join("gpt-sda-before.bin").is_file() {
-                    list.push(p);
-                }
-            }
-        }
-        list
+    pub fn list_backups(&self) -> Vec<BackupInfo> {
+        backup::list_backups(&self.cfg)
     }
 
-    pub fn restore_official(&mut self, backup_dir: &Path) -> Result<()> {
-        let gpt_bin = backup_dir.join("gpt-sda-before.bin");
-        if !gpt_bin.is_file() {
-            bail!("备份目录中缺少 gpt-sda-before.bin: {:?}", backup_dir);
+    /// 用备份（zip 或旧版目录）恢复扩容前的官方 GPT，并核对恢复后的分区范围。
+    pub fn restore_official(&mut self, backup_path: &Path) -> Result<()> {
+        self.mark("检查备份");
+        let check = backup::inspect_backup(backup_path, &self.cfg);
+        if !check.supported {
+            bail!("这个备份不能用于当前刷机包：{}", check.problems.join("；"));
         }
+        let contents = backup::read_backup(backup_path)?;
+
         self.ensure_recovery()?;
+        if let Some(expected) = check.device.as_deref().filter(|d| *d != "unknown-device") {
+            if expected != self.device {
+                bail!(
+                    "备份来自 {}，当前手机是 {}。为防止写错分区表，已停止恢复。",
+                    expected,
+                    self.device
+                );
+            }
+        }
         self.init_sgdisk()?;
 
+        let local_gpt = self.profile.work_dir.join("gpt-restore.bin");
+        std::fs::create_dir_all(&self.profile.work_dir)?;
+        std::fs::write(&local_gpt, &contents.gpt)?;
+
         let remote_gpt = "/tmp/harusora-gpt-restore.bin";
-        self.adb_run(&["push", &gpt_bin.display().to_string(), remote_gpt], false)?;
+        self.adb_run(&["push", &local_gpt.display().to_string(), remote_gpt], false)?;
+        let _ = std::fs::remove_file(&local_gpt);
 
         self.mark("写入官方分区表");
         self.logger.write("正在通过 sgdisk 恢复官方 GPT…");
@@ -658,9 +672,41 @@ impl ExpandSession {
         self.logger.write(&format!("恢复输出: {}", res));
         let _ = self.adb_shell(&format!("rm -f {}", remote_gpt), true);
 
+        self.mark("核对分区范围");
+        self.verify_restored(&contents.plan)?;
+
+        self.mark("清除数据");
         self.logger.write("官方分区表恢复成功，正在格式化数据…");
         let _ = self.adb_shell("twrp wipe data", true);
         let _ = self.adb_shell("twrp wipe metadata", true);
+        Ok(())
+    }
+
+    /// 恢复后读取 super / userdata 的扇区范围，与备份记录的扩容前范围比对。
+    fn verify_restored(&self, plan: &std::collections::HashMap<String, String>) -> Result<()> {
+        let checks = [
+            (self.cfg.super_part, "super_old"),
+            (self.cfg.userdata_part, "userdata_old"),
+        ];
+        for (part, key) in checks {
+            let Some((first, last)) = plan.get(key).and_then(|v| backup::parse_range(v)) else {
+                self.logger
+                    .write(&format!("备份未记录 {}，跳过恢复结果核对", key));
+                continue;
+            };
+            let info = self.parse_part_info(part, &self.cfg.disk)?;
+            if info.first != first || info.last != last {
+                bail!(
+                    "恢复后分区 {} 范围为 {}-{}，与备份记录的 {}-{} 不一致，请不要重启手机并联系作者",
+                    part,
+                    info.first,
+                    info.last,
+                    first,
+                    last
+                );
+            }
+        }
+        self.logger.write("恢复结果核对通过：分区范围与扩容前一致");
         Ok(())
     }
 }

@@ -9,6 +9,7 @@ pub mod rootflash;
 pub mod idflash;
 pub mod expand;
 pub mod rompkg;
+pub mod backup;
 pub mod commands;
 
 pub fn run() {
@@ -21,6 +22,7 @@ pub fn run() {
             commands::cancel_extract_cmd,
             commands::dest_free_space_cmd,
             commands::use_rom_dir_cmd,
+            commands::inspect_backup_cmd,
             commands::get_profile,
             commands::scan_devices,
             commands::run_diagnostics_cmd,
