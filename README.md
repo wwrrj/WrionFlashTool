@@ -32,6 +32,9 @@ ROM 根目录/
    ├─ img2simg.exe
    └─ cygwin1.dll                  如工具链需要
 ```
+### 内置 platform-tools
+
+所有刷机包（Harusora 刷机包和官方线刷包）都使用编译进 exe 的完整 platform-tools 36.0.1（`src-tauri/resources/platform-tools`：fastboot、adb 及其 DLL，以及 `fastboot -w` 生成 userdata 所需的 make_f2fs / mke2fs），首次使用时释放到 `%LOCALAPPDATA%\HarusoraFlashTool\platform-tools-<版本>`，旧版本目录会自动清理。exe 旁边若有完整的 `tools\platform-tools`，优先使用它；刷机包自带的 platform-tools 不再使用。
 
 ## 支持的操作
 

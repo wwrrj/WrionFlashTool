@@ -80,6 +80,9 @@ pub struct FlashProfile {
     pub post_flash_id: bool,
 
     pub expansion: Option<ExpansionConfig>,
+    /// 指定时 fastboot / adb 直接取自这个目录（内置的完整 platform-tools）；为空时用刷机包 tools/platform-tools。
+    #[serde(default)]
+    pub platform_tools_dir: Option<PathBuf>,
 }
 
 impl FlashProfile {
@@ -99,11 +102,17 @@ impl FlashProfile {
     }
 
     pub fn fastboot(&self) -> PathBuf {
-        self.resolve_tool(&["platform-tools", "fastboot.exe"])
+        match self.platform_tools_dir {
+            Some(ref dir) => dir.join("fastboot.exe"),
+            None => self.resolve_tool(&["platform-tools", "fastboot.exe"]),
+        }
     }
 
     pub fn adb(&self) -> PathBuf {
-        self.resolve_tool(&["platform-tools", "adb.exe"])
+        match self.platform_tools_dir {
+            Some(ref dir) => dir.join("adb.exe"),
+            None => self.resolve_tool(&["platform-tools", "adb.exe"]),
+        }
     }
 
     pub fn img2simg(&self) -> PathBuf {
@@ -602,5 +611,7 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
         enable_root_menu,
         post_flash_id,
         expansion: expansion_cfg,
+        // fastboot / adb 优先使用内置的完整 platform-tools；释放失败时才退回刷机包自带的
+        platform_tools_dir: crate::platform_tools::tools_dir().ok(),
     })
 }
