@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
-  BackupInfo, DeviceSummary, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, FlashProfile, PackageInfo,
+  BackupInfo, DeviceSummary, FlashOutcome, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, FlashProfile, PackageInfo,
 } from '../types';
 
 export const isTauri = () =>
@@ -126,14 +126,14 @@ export const api = {
     const superBytes = short ? 8321499136 : 17179869184;
     return { serial: 'preview', product: 'shennong', super_bytes: superBytes, super_required: 17179869184, super_ready: !short, is_userspace: false, anti_ok: true };
   },
-  runFlash: async (args: { chosenSerial: string | null; preserveData: boolean; confirmWord: string; reboot: boolean }): Promise<string> => {
+  runFlash: async (args: { chosenSerial: string | null; preserveData: boolean; confirmWord: string; reboot: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_flash_cmd', args);
     await wait(1200);
-    return 'preview.log';
+    return { log_path: 'preview.log', rebooted: args.reboot };
   },
-  runIdFlash: (args: { chosenSerial: string | null; idFile: string; reboot: boolean }): Promise<string> =>
+  runIdFlash: (args: { chosenSerial: string | null; idFile: string; reboot: boolean }): Promise<FlashOutcome> =>
     invoke('run_id_flash_cmd', { ...args, formatData: false, confirmWord: 'ID' }),
-  runRootFlash: (args: { chosenSerial: string | null; imagePath: string; target: string; reboot: boolean }): Promise<string> =>
+  runRootFlash: (args: { chosenSerial: string | null; imagePath: string; target: string; reboot: boolean }): Promise<FlashOutcome> =>
     invoke('run_root_flash_cmd', { ...args, confirmWord: 'ROOT' }),
 
   expandPlan: async (): Promise<ExpandPlan> => {

@@ -36,6 +36,8 @@ export function App() {
   const [options, setOptions] = useState<FlashOptions>(DEFAULT_OPTIONS);
   const [preparing, setPreparing] = useState(true);
   const [extraLabel, setExtraLabel] = useState<string | null>(null);
+  /** 刷入结束时手机是否真的重启了（用于完成页提示）。 */
+  const [rebooted, setRebooted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
@@ -123,23 +125,28 @@ export function App() {
       }
       setPreparing(false);
       addLog(preserveData ? '>>> 开始系统更新（保留数据）…' : '>>> 开始完整线刷（清空数据）…');
-      const logPath = await api.runFlash({
+      // 只在最后一步重启：后面还有 ID 补丁或 Root 时，主流程不重启
+      let outcome = await api.runFlash({
         chosenSerial: serial,
         preserveData,
         confirmWord: preserveData ? profile.update_confirmation_word || 'UPDATE' : profile.confirmation_word || 'WIPE',
         reboot: !external && !options.rootEnabled && reboot,
       });
-      addLog(`[主流程完成] 日志保存于 ${logPath}`);
+      addLog(`[主流程完成] 日志保存于 ${outcome.log_path}`);
       if (external) {
         setExtraLabel('正在刷入 ID 补丁…');
         addLog('>>> 开始刷入 ID 补丁…');
-        addLog(`[ID 补丁完成] ${await api.runIdFlash({ chosenSerial: serial, idFile: options.idPath, reboot: !options.rootEnabled && reboot })}`);
+        outcome = await api.runIdFlash({ chosenSerial: serial, idFile: options.idPath, reboot: !options.rootEnabled && reboot });
+        addLog(`[ID 补丁完成] 日志保存于 ${outcome.log_path}`);
       }
       if (options.rootEnabled) {
         setExtraLabel('正在刷入 Root 镜像…');
         addLog(`>>> 开始刷入 ${options.rootTarget} Root 镜像…`);
-        addLog(`[Root 完成] ${await api.runRootFlash({ chosenSerial: serial, imagePath: options.rootPath, target: options.rootTarget, reboot })}`);
+        outcome = await api.runRootFlash({ chosenSerial: serial, imagePath: options.rootPath, target: options.rootTarget, reboot });
+        addLog(`[Root 完成] 日志保存于 ${outcome.log_path}`);
       }
+      setRebooted(outcome.rebooted);
+      if (reboot && !outcome.rebooted) addLog('[提示] 手机没有自动重启，请长按电源键手动重启');
       setStep('done');
     } catch (e) {
       const message = errorMessage(e);
@@ -214,7 +221,7 @@ export function App() {
       )}
       {step === 'review' && profile && <ReviewPage profile={profile} device={device} options={options} onBack={() => setStep('plan')} onStart={() => void start()} />}
       {step === 'run' && <RunPage preparing={preparing} extraLabel={extraLabel} stage={events.stage} partition={events.partition} step={events.step} logs={events.logs} onShowLogs={showLogs} />}
-      {step === 'done' && <DonePage reboot={options.reboot} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder} />}
+      {step === 'done' && <DonePage rebootWanted={options.reboot} rebooted={rebooted} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder} />}
       {inExpand && profile?.expansion && (
         <ExpandPage config={profile.expansion} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setExpandBusy} onExit={exitExpand} />
       )}

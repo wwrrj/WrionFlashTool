@@ -193,3 +193,10 @@ export interface UsbDriverInstallResult {
   reboot_required: boolean;
   message: string;
 }
+
+/** 刷入类命令的结果。 */
+export interface FlashOutcome {
+  log_path: string;
+  /** 手机是否已收到重启命令（关闭自动重启或重启失败时为 false） */
+  rebooted: boolean;
+}

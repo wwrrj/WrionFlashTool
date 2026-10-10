@@ -206,7 +206,7 @@ pub fn run_id_flash(
     id_file: &Path,
     format_data: bool,
     reboot: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let chosen_serial = session.serial.clone();
     session.select_device(chosen_serial.as_deref())?;
     let product = session
@@ -229,9 +229,5 @@ pub fn run_id_flash(
         format_userdata_metadata(session)?;
     }
 
-    if reboot && !session.dry_run {
-        session.run_fastboot(&["reboot"], Some("重启系统"), true)?;
-    }
-
-    Ok(())
+    session.reboot_to_system(reboot)
 }
