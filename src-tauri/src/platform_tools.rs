@@ -59,9 +59,16 @@ fn extract_embedded() -> Result<PathBuf> {
         if fs::metadata(&path).map_or(false, |m| m.len() == data.len() as u64) {
             continue;
         }
-        let tmp = dir.join(format!("{}.part", name));
+        // 临时文件按进程和线程区分：多个调用同时释放时互不覆盖
+        let tmp = dir.join(format!("{}.{}-{:?}.part", name, std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         fs::write(&tmp, data).with_context(|| format!("无法释放 {}", name))?;
-        fs::rename(&tmp, &path).with_context(|| format!("无法释放 {}", name))?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            // 另一个调用已经写好了同样的文件（或 adb 正在占用它）时不算失败
+            if !fs::metadata(&path).map_or(false, |m| m.len() == data.len() as u64) {
+                return Err(e).with_context(|| format!("无法释放 {}", name));
+            }
+        }
     }
     remove_stale_copies(&dir);
     Ok(dir)
