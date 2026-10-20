@@ -1,6 +1,6 @@
 //! 内置的完整 Android platform-tools（fastboot / adb 及其依赖）。
 //!
-//! 所有刷机包（Harusora 刷机包和小米官方线刷包）都优先使用这份工具，不再依赖包内自带的版本。
+//! 所有刷机包（FlashProfile 刷机包和小米官方线刷包）都优先使用这份工具，不再依赖包内自带的版本。
 //! `fastboot -w` 等命令需要同目录下的 make_f2fs / mke2fs 生成文件系统镜像，所以必须是完整的一套。
 //!
 //! 查找顺序：
@@ -40,14 +40,14 @@ fn complete(dir: &Path) -> bool {
     REQUIRED.iter().all(|name| dir.join(name).is_file())
 }
 
-/// 内置工具的释放目录：%LOCALAPPDATA%\HarusoraFlashTool\platform-tools-<标识>。
+/// 内置工具的释放目录：%LOCALAPPDATA%\WrionFlashTool\platform-tools-<标识>。
 fn cache_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     // 用全部文件的总大小区分版本：内置工具变化后释放到新目录，不会和旧文件混用
     let key: usize = EMBEDDED.iter().map(|(_, data)| data.len()).sum();
-    base.join("HarusoraFlashTool").join(format!("platform-tools-{:x}", key))
+    base.join("WrionFlashTool").join(format!("platform-tools-{:x}", key))
 }
 
 /// 释放内置工具；已释放且大小一致的文件不会重写（adb 可能正在运行并占用它）。

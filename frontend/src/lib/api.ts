@@ -15,7 +15,7 @@ const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve,
 const previewProfile: FlashProfile = {
   rom_root: 'D:\\Preview\\ROM', profile_path: '', codenames: ['shennong', 'shennongpro'],
   package_name: 'ColorOS 16 Porting for Xiaomi 14 Pro · Vanilla', display_name: 'Xiaomi 14 Pro', notes: ['刷入前请备份重要资料。', '刷入过程中不要断开 USB。'],
-  author: 'Harusora Team', qq_group: '2858594753', build_date: '2026-09-19', minimum_super_bytes: 0,
+  author: 'Wrion Team', qq_group: '', build_date: '2026-09-19', minimum_super_bytes: 0,
   erase_if_present: [], pre_erase: [], images_dir: '', super_dir: '', work_dir: '', logs_dir: '', tools_dir: '',
   firmware: [], boot_chain: [], final_data: [], slot_suffix: '', dynamic_partitions: [{ name: 'mi_ext', dat_bytes: 0 }],
   flash_crc_lists: false, crc_list_file: '', sparse_crc_list_file: '', require_wipe_confirmation: true,
@@ -26,7 +26,7 @@ const previewProfile: FlashProfile = {
     userdata_part: 33, backup_dir: 'D:\\Preview\\ROM\\backup', sgdisk_dir: '', remote_sgdisk_dir: '',
     confirm_word: 'EXPAND', restore_confirm_word: 'RESTORE',
   },
-  kind: 'harusora',
+  kind: 'profile',
 };
 
 /** 预览用的小米官方线刷包（?preview=official）。 */
