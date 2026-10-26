@@ -504,7 +504,7 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
     let update_confirmation_word = options.and_then(|o| o.get("update_confirmation_word")).and_then(|v| v.as_str()).unwrap_or("UPDATE").trim().to_string();
     let reboot_after_success = opt_bool("reboot_after_success", true)?;
     let enable_root_menu = opt_bool("enable_root_menu", true)?;
-    let post_flash_id = opt_bool("post_flash_id", false)?;
+    let post_flash_id = opt_bool("post_flash_id", true)?;
 
     // Parse expansion
     let expansion_cfg = if let Some(exp_tbl) = expansion {
