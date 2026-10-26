@@ -60,6 +60,34 @@ fn test_config_load_and_fields() {
 }
 
 #[test]
+fn test_config_builtin_expansion_and_id_defaults() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let profile_p = root.join("flash_profile.toml");
+    // 没有 [expansion]、也没写 post_flash_id 的 shennong 包
+    let content = TEST_PROFILE.replace("post_flash_id = false\n", "");
+    std::fs::write(&profile_p, content).unwrap();
+
+    let profile = load_profile(root, &profile_p).unwrap();
+    assert!(profile.post_flash_id);
+    let exp = profile.expansion.expect("shennong 应默认启用扩容");
+    assert_eq!(exp.target_bytes, 16 * 1024 * 1024 * 1024);
+    assert_eq!(exp.disk, "/dev/block/sda");
+    assert_eq!((exp.super_part, exp.userdata_part), (32, 33));
+    assert_eq!(exp.codenames, vec!["shennong"]);
+
+    // enabled = false 对内置机型同样无效
+    let content = format!("{}\n[expansion]\nenabled = false\n", TEST_PROFILE);
+    std::fs::write(&profile_p, content).unwrap();
+    assert!(load_profile(root, &profile_p).unwrap().expansion.is_some());
+
+    // 非内置机型没有 [expansion] 时不启用
+    let content = TEST_PROFILE.replace("codenames = [\"shennong\"]", "codenames = [\"aurora\"]");
+    std::fs::write(&profile_p, content).unwrap();
+    assert!(load_profile(root, &profile_p).unwrap().expansion.is_none());
+}
+
+#[test]
 fn test_config_dat_only_wipe_super() {
     let dir = tempdir().unwrap();
     let root = dir.path();
