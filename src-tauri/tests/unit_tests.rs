@@ -456,3 +456,34 @@ fn test_usb_driver_extracts_signed_package_intact() {
     assert!(text.contains(r"USB\Class_FF&SubClass_42&Prot_01"));
     assert!(text.contains(r"USB\Class_FF&SubClass_42&Prot_03"));
 }
+
+#[test]
+fn test_update_version_compare() {
+    use wrion_flash_tool_lib::update::{evaluate, parse_version, Manifest};
+
+    assert_eq!(parse_version("2.10.3"), Some((2, 10, 3)));
+    assert_eq!(parse_version("v2.0.0"), Some((2, 0, 0)));
+    assert_eq!(parse_version("2.0"), None);
+    assert_eq!(parse_version("2.0.0.1"), None);
+    assert_eq!(parse_version(""), None);
+
+    let manifest = |version: &str, min: &str, url: &str| Manifest {
+        version: version.into(),
+        date: "2026-10-27".into(),
+        notes: vec!["新功能".into()],
+        download_url: url.into(),
+        min_version: min.into(),
+    };
+    let url = "https://example.123pan.cn/s/abc";
+
+    let info = evaluate(manifest("2.10.0", "", url), "2.9.0").unwrap();
+    assert!(info.available && !info.required);
+    let info = evaluate(manifest("2.0.0", "", url), "2.0.0").unwrap();
+    assert!(!info.available);
+    let info = evaluate(manifest("2.1.0", "2.1.0", url), "2.0.0").unwrap();
+    assert!(info.available && info.required);
+    let info = evaluate(manifest("2.1.0", "2.0.0", url), "2.0.0").unwrap();
+    assert!(!info.required);
+    assert!(evaluate(manifest("2.1.0", "", "http://example.com"), "2.0.0").is_err());
+    assert!(evaluate(manifest("latest", "", url), "2.0.0").is_err());
+}
