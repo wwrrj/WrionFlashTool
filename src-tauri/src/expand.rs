@@ -160,6 +160,25 @@ impl ExpandSession {
         self.adb_run(&["shell", cmd], allow_fail)
     }
 
+    /// 执行 sgdisk 写分区表。个别 Recovery 自带的 sgdisk 写不了备份 GPT
+    /// （"Unable to save backup partition table"，返回 4），此时换成工具内置的
+    /// sgdisk 重试一次；内置版本也失败就照常报错。
+    fn gpt_shell(&mut self, cmd: &str) -> Result<String> {
+        match self.adb_shell(cmd, false) {
+            Err(e)
+                if self.sgdisk_cmd == "sgdisk"
+                    && e.to_string().contains("Unable to save backup partition table") =>
+            {
+                self.logger
+                    .write("设备自带 sgdisk 写分区表失败，改用工具内置 sgdisk 重试");
+                self.init_sgdisk_with(true)?;
+                let retry = cmd.replacen("sgdisk", &self.sgdisk_cmd.clone(), 1);
+                self.adb_shell(&retry, false)
+            }
+            other => other,
+        }
+    }
+
     pub fn fb_run(&self, args: &[&str], allow_fail: bool) -> Result<String> {
         let mut full_args = Vec::with_capacity(args.len() + 2);
         if args.first().copied() != Some("devices") {
@@ -306,8 +325,16 @@ impl ExpandSession {
     }
 
     pub fn init_sgdisk(&mut self) -> Result<()> {
+        self.init_sgdisk_with(false)
+    }
+
+    fn init_sgdisk_with(&mut self, skip_device: bool) -> Result<()> {
         self.mark("准备分区工具");
-        let probe = self.adb_shell("command -v sgdisk >/dev/null 2>&1 && sgdisk --version >/dev/null 2>&1 && echo SGDISK_OK", true).unwrap_or_default();
+        let probe = if skip_device {
+            String::new()
+        } else {
+            self.adb_shell("command -v sgdisk >/dev/null 2>&1 && sgdisk --version >/dev/null 2>&1 && echo SGDISK_OK", true).unwrap_or_default()
+        };
         if probe.contains("SGDISK_OK") {
             self.sgdisk_cmd = "sgdisk".to_string();
             self.logger.write("设备自带可用 sgdisk");
@@ -620,9 +647,23 @@ impl ExpandSession {
             self.detail(format!("分区表操作 {}/{}", index + 1, commands.len()));
             self.logger
                 .write(&format!("步骤 {}/9：执行 GPT 操作 {}", index + 5, command));
-            let output = self.adb_shell(command, false)?;
+            let output = self.gpt_shell(command)?;
             self.logger
                 .write(&format!("GPT 操作 {} 输出：{}", index + 1, output));
+        }
+
+        // 备份 GPT 写失败时 sgdisk 也返回非 0，这里以实际读回的分区范围为准。
+        for (part, first, last) in [
+            (plan.super_part, plan.super_info.first, plan.new_super_last),
+            (plan.userdata_part, plan.new_userdata_first, plan.userdata_info.last),
+        ] {
+            let info = self.parse_part_info(part, &plan.disk)?;
+            if info.first != first || info.last != last {
+                bail!(
+                    "分区表写入后核对失败：分区 {} 实际为 {}-{}，预期 {}-{}。请不要重启手机，用备份恢复官方分区表。",
+                    part, info.first, info.last, first, last
+                );
+            }
         }
 
         self.mark("格式化 userdata");
@@ -671,7 +712,7 @@ impl ExpandSession {
             "{} --load-backup={} {}",
             self.sgdisk_cmd, remote_gpt, self.cfg.disk
         );
-        let res = self.adb_shell(&cmd, false)?;
+        let res = self.gpt_shell(&cmd)?;
         self.logger.write(&format!("恢复输出: {}", res));
         let _ = self.adb_shell(&format!("rm -f {}", remote_gpt), true);
 
