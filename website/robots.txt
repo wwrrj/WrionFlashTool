@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+# /app/ 是首页"界面预览"用的 iframe 演示，不需要单独收录
+Disallow: /app/
+
+Sitemap: https://flash.wwrrj.cn/sitemap.xml
