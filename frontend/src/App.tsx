@@ -322,12 +322,13 @@ export function App() {
           onCancel={() => { setSuperShort(null); setStep('device'); }}
         />
       )}
-      {error && (
+      {/* 查看日志时暂时收起错误弹窗，关掉日志后回到这里，仍然可以重试 */}
+      {error && !logsOpen && (
         <ErrorModal
           message={error}
           onBack={() => { setError(null); setStep('plan'); }}
           onRetry={() => void start()}
-          onViewLogs={() => { setError(null); setLogsOpen(true); setStep('plan'); }}
+          onViewLogs={() => setLogsOpen(true)}
         />
       )}
     </div>
