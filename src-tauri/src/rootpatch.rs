@@ -113,12 +113,10 @@ fn choose_path(explicit: &str, candidates: &[String], label: &str) -> Result<Pat
         .ok_or_else(|| anyhow!("没有可用的{}，请选择文件", label))
 }
 
-/// 没有选择刷机包时使用的工作目录和日志目录：%LOCALAPPDATA%\WrionFlashTool（日志在 logs 子目录）。
+/// 没有选择刷机包时使用的工作目录和日志目录：本工具的数据目录（日志在 logs 子目录），
+/// 见 [`platform_tools::app_data_dir`]。
 pub fn standalone_dirs() -> (PathBuf, PathBuf) {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("WrionFlashTool");
+    let base = platform_tools::app_data_dir();
     (base.clone(), base.join("logs"))
 }
 
@@ -167,8 +165,7 @@ fn checked_output(path: &Path) -> Result<PathBuf> {
 /// KernelSU（LKM 模式）只修补 init_boot：LKM 改的是 ramdisk，Android 13 起出厂的机型 ramdisk 在 init_boot。
 /// 见 https://kernelsu.org/guide/installation.html ；替换内核的 GKI 模式才会用 boot，这里不支持。
 fn patch_kernelsu(work_dir: &Path, source: &Path, kmi: &str, logger: &Logger) -> Result<PathBuf> {
-    let tools = platform_tools::root_tools_dir()?;
-    let ksud = tools.join("kernelsu").join("ksud.exe");
+    let ksud = platform_tools::root_tool("kernelsu/ksud")?;
     let dir = workspace(work_dir, "kernelsu")?;
     let output_name = "wrion-kernelsu.img";
     let mut owned = vec![
@@ -210,7 +207,7 @@ fn patch_apatch(
         bail!("APatch SuperKey 至少需要 8 个字符");
     }
     let tools = platform_tools::root_tools_dir()?;
-    let kptools = tools.join("apatch").join("kptools.exe");
+    let kptools = platform_tools::root_tool("apatch/kptools")?;
     let kpimg = kpimg
         .map(PathBuf::from)
         .unwrap_or_else(|| tools.join("apatch").join("kpimg-android"));

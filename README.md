@@ -1,6 +1,6 @@
 # WrionFlashTool
 
-面向 Windows 的 Android 刷机工具，基于 Rust、Tauri 2、React 和 TypeScript 构建。
+面向 Windows 与 macOS 的 Android 刷机工具，基于 Rust、Tauri 2、React 和 TypeScript 构建。
 
 WrionFlashTool 读取 ROM 包中的刷机配置，组织设备检查、分区写入与日志记录。支持 FlashProfile 刷机包（配置驱动）和小米官方线刷目录，并提供 ID 补丁、Root 镜像及动态分区处理入口。
 
@@ -10,7 +10,7 @@ WrionFlashTool 读取 ROM 包中的刷机配置，组织设备检查、分区写
 - **完整线刷与保留数据更新**：根据包内配置和脚本提供可用操作。
 - **ROM 解压**：读取 ZIP 或已解压目录，支持复用已有结果与中断恢复。
 - **独立工具**：刷入 ID 补丁、Root 镜像，以及配置启用的 Super 扩容与恢复。
-- **设备支持**：内嵌 platform-tools，检测缺失的 Android USB 驱动并提供安装入口。
+- **设备支持**：内嵌对应系统的 platform-tools；Windows 上检测缺失的 Android USB 驱动并提供安装入口（macOS 无需驱动）。
 - **日志**：记录设备命令、处理阶段和分区转换进度。
 
 完整线刷会清除数据。使用前应解锁 Bootloader、备份资料，并确认刷机包支持当前机型。工具拒绝执行锁定 Bootloader 的命令。
@@ -49,7 +49,7 @@ ROM/
 
 ## 从源码构建
 
-需要 Windows 10 或更高版本、WebView2 Runtime，以及：
+Windows 构建需要 Windows 10 或更高版本、WebView2 Runtime，以及：
 
 - Rust stable，使用 MSVC 工具链。
 - Visual Studio 2022 Build Tools，包含 C++ 工具集和 Windows SDK。
@@ -65,6 +65,27 @@ cargo install tauri-cli --version '^2' --locked
 ```
 
 脚本先构建前端，再编译 Tauri Release 程序，将主程序复制到 `dist/` 和仓库根目录，并输出实际文件名。发布构建内嵌前端、platform-tools 和 USB 驱动资源。
+
+### macOS
+
+需要 macOS 11 或更高版本、Xcode Command Line Tools、Rust stable、Node.js 与 pnpm、Tauri 2 CLI。
+
+```bash
+pnpm --dir frontend install --frozen-lockfile
+cargo install tauri-cli --version '^2' --locked
+./build-macos.sh              # 当前架构
+./build-macos.sh --universal  # Apple Silicon + Intel，需先 rustup target add x86_64-apple-darwin aarch64-apple-darwin
+```
+
+产物为 `dist/WrionFlashTool.app` 和 dmg。应用未签名时，首次打开需在 Finder 中右键选择“打开”。
+
+与 Windows 版的差异：
+
+- 内嵌 macOS 版 platform-tools（`src-tauri/resources/platform-tools-macos/`，通用二进制），释放到 `~/Library/Caches/WrionFlashTool`。
+- 不需要 USB 驱动，界面不显示驱动相关内容。
+- 刷机包 `tools/` 中的 `img2simg.exe` 是 Windows 程序，macOS 上改用内置的 sparse 转换，无需 img2simg 与 cygwin1.dll。
+- Root 修补工具只内置了 Windows 版。macOS 上需自行放置本机版 `ksud`、`kptools`，路径为 `~/Library/Application Support/WrionFlashTool/root-tools/kernelsu/ksud` 和 `root-tools/apatch/kptools`。
+- 刷入期间通过系统自带的 `caffeinate` 阻止睡眠。
 
 内嵌工具是源码构建输入，位于 `src-tauri/resources/`，须保留原始字节及随附的许可声明。构建产物、依赖缓存和 ROM 数据不进入版本控制。
 
@@ -99,10 +120,11 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 | --- | --- |
 | `frontend/src/` | 向导页面、交互组件、状态与事件订阅 |
 | `src-tauri/src/` | 设备、配置、刷写、分区处理与 Tauri 命令 |
-| `src-tauri/resources/` | 内嵌 platform-tools 与 USB 驱动 |
+| `src-tauri/resources/` | 内嵌 platform-tools（Windows / macOS）与 USB 驱动 |
 | `src-tauri/tests/` | Rust 测试与官方脚本夹具 |
 | `build.ps1` | Windows Release 构建入口 |
+| `build-macos.sh` | macOS 应用构建入口 |
 
 界面开发见 [前端说明](frontend/README.md)。ROM 构建与方案维护分别由 [WrionTools](https://github.com/wwrrj/WrionTools) 和 [WrionSchemes](https://github.com/wwrrj/WrionSchemes) 负责。
 
-报告问题时请包含程序版本、Windows 版本、设备代号、包格式、所选操作、复现步骤和相关日志。提交日志前移除设备序列号与私人数据。
+报告问题时请包含程序版本、操作系统及版本、设备代号、包格式、所选操作、复现步骤和相关日志。提交日志前移除设备序列号与私人数据。

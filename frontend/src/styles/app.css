@@ -429,3 +429,29 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .guard-agree input { margin-top: 3px; }
 .guard-hint { margin-right: auto; align-self: center; color: var(--danger); font-size: 12.5px; font-weight: 600; }
 .guard-file .inline-actions, .guard-step .inline-actions { flex-wrap: wrap; gap: 8px; }
+
+/* ============ 刷入中的实时状态 ============ */
+
+/* 流动条纹：百分比暂时不变时也能看出仍在工作 */
+.progress-track.busy span { background-image: linear-gradient(110deg, transparent 35%, rgb(255 255 255 / 28%) 50%, transparent 65%); background-size: 220px 100%; background-repeat: repeat-x; animation: progress-flow 1.6s linear infinite; }
+@keyframes progress-flow { from { background-position: -220px 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .progress-track.busy span { animation: none; } }
+
+.now-row { display: flex; align-items: center; gap: 8px; min-height: 22px; color: var(--body); font-size: 13px; }
+.now-row > svg { flex: none; color: var(--muted); }
+.now-text { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.now-text em { color: var(--muted); font-style: normal; font-weight: 400; }
+.now-clock { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.now-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.wait-help { align-items: center; }
+.wait-help > span { flex: 1; }
+.wait-help .btn { flex: none; }
+
+.driver-alert.wide { max-width: none; margin-top: 0; }
+.driver-alert .btn { flex: none; }
+.welcome-mark.warn { color: var(--warn); background: var(--warn-soft); }
+.welcome .steps { margin: 0; }
+.welcome .callout { text-align: left; }
+
+/* macOS：系统红绿灯按钮悬浮在左上角，标题栏左侧让出位置 */
+.titlebar.mac { padding-left: 84px; padding-right: 14px; }

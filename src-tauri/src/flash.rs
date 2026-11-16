@@ -1,4 +1,4 @@
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::config::{FlashProfile, ImageOp};
-use crate::device::{parse_size, run_process, DeviceSession, EnvReport};
+use crate::device::{parse_size, run_process, DeviceSession, EnvReport, FastbootRun, ProcessResult};
 use crate::package::{is_preserved_data_partition, read_package_anti, validate_package};
 use crate::sdat2img::sdat2img;
-use crate::sparse::{build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse};
+use crate::sparse::{build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse, raw_to_sparse};
 
 pub const MIN_LOGICAL_FLASH_BYTES: u64 = 1024 * 1024;
 pub const SMALL_LOGICAL_RECREATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -287,94 +287,194 @@ pub fn run_image_op(profile: &FlashProfile, session: &DeviceSession, op: &ImageO
     )
 }
 
-/// 清除用户数据时依次处理的分区：(分区, 读不到类型时的默认文件系统, 是否必须存在)。
-const WIPE_PARTITIONS: &[(&str, &str, bool)] = &[
-    ("userdata", "f2fs", true),
-    ("metadata", "ext4", false),
-    ("cache", "ext4", false),
-];
-
-/// 清除用户数据。先用 `fastboot -w`；部分机型 / 模式下它会报错
-/// （读不到分区类型、本地生成文件系统失败、fastbootd 不支持等），这时逐个分区兜底：
-/// `format:<类型>` → `erase`。仍然失败且处于 fastbootd 时，回到 bootloader 再完整试一遍。
-pub fn wipe_userdata(session: &DeviceSession) -> Result<()> {
-    let res = session.run_fastboot(&["-w"], Some("fastboot -w 格式化 userdata / metadata"), true)?;
-    if res.code == 0 {
-        return Ok(());
-    }
-    session.logger.write(&format!("[兜底] fastboot -w 失败（{}），改为逐个分区清除…", res.code));
-    let first_err = match wipe_partitions(session) {
-        Ok(()) => return Ok(()),
-        Err(e) => e,
-    };
-
-    let in_fastbootd = session
-        .getvar("is-userspace", true)
-        .ok()
-        .flatten()
-        .is_some_and(|v| v.eq_ignore_ascii_case("yes"));
-    if !in_fastbootd {
-        return Err(wipe_failed(first_err));
-    }
-
-    session.logger.write("[兜底] 当前在 fastbootd，切换到 bootloader 后重试…");
-    session.run_fastboot(&["reboot", "bootloader"], Some("重启到 bootloader"), false)?;
-    std::thread::sleep(Duration::from_secs(2));
-    match session.serial.as_deref() {
-        Some(serial) => session.wait_for_fastboot_serial(serial, 90).map(|_| ())?,
-        None => session.wait_for_any_fastboot(90).map(|_| ())?,
-    }
-    session.wait_for_mode(false, 90)?;
-
-    let res = session.run_fastboot(&["-w"], Some("fastboot -w（bootloader）"), true)?;
-    if res.code == 0 {
-        return Ok(());
-    }
-    wipe_partitions(session).map_err(wipe_failed)
+/// 清除用户数据的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WipeOutcome {
+    /// 没有清除（保留数据更新）
+    Skipped,
+    /// 已在 fastboot 下清除
+    Done,
+    /// 已让 Recovery 在下次重启时清除（fastboot 下无法直接清除时的最后办法）
+    ViaRecovery,
+    /// 所有办法都失败，数据没有清除
+    Failed,
 }
 
-fn wipe_failed(err: anyhow::Error) -> anyhow::Error {
-    anyhow!(
-        "清除数据失败，fastboot -w、format、erase 都没有成功。\n\
-         可以让手机进入 Recovery，选择“清除数据 / Wipe Data”后再开机。\n\n{:#}",
-        err
-    )
+/// 清除用户数据时依次处理的分区：(分区, 是否必须清除成功)。
+/// metadata / cache 很多机型没有，或 bootloader 不允许擦除；`fastboot -w` 自己也会忽略它们的失败。
+const WIPE_PARTITIONS: &[(&str, bool)] = &[("userdata", true), ("metadata", false), ("cache", false)];
+
+/// `fastboot -w` / `format` 的运行环境。
+///
+/// fastboot 生成文件系统镜像时，会把自己的目录和临时文件路径直接拼进命令行去调用
+/// make_f2fs / mke2fs：路径里有空格或中文（例如 Windows 用户名）就会失败，
+/// 报 “Cannot generate image for userdata”。所以这里换用路径安全的工具副本和临时目录。
+struct FormatEnv {
+    fastboot: PathBuf,
+    envs: Vec<(String, std::ffi::OsString)>,
 }
 
-fn wipe_partitions(session: &DeviceSession) -> Result<()> {
-    for &(part, default_fs, required) in WIPE_PARTITIONS {
-        wipe_partition(session, part, default_fs, required)?;
+impl FormatEnv {
+    fn prepare(session: &DeviceSession) -> Self {
+        let (fastboot, temp) = crate::platform_tools::format_env(&session.fastboot);
+        if fastboot != session.fastboot {
+            session.logger.write(&format!("  │  工具路径含空格或非英文字符，清除数据改用副本：{}", fastboot.display()));
+        }
+        let mut envs = Vec::new();
+        if let Some(dir) = temp {
+            session.logger.write(&format!("  │  临时目录含空格或非英文字符，清除数据改用：{}", dir.display()));
+            envs.push(("TMP".to_string(), dir.clone().into_os_string()));
+            envs.push(("TEMP".to_string(), dir.into_os_string()));
+        }
+        Self { fastboot, envs }
     }
-    Ok(())
+
+    fn run(&self, session: &DeviceSession, args: &[&str], label: &str) -> Result<ProcessResult> {
+        session.run_fastboot_with(
+            args,
+            FastbootRun {
+                label: Some(label),
+                allow_failure: true,
+                program: Some(&self.fastboot),
+                envs: self.envs.clone(),
+                ..Default::default()
+            },
+        )
+    }
 }
 
-fn wipe_partition(session: &DeviceSession, part: &str, default_fs: &str, required: bool) -> Result<()> {
-    // 明确指定文件系统，避开 -w 依赖的 partition-type 查询
-    let fs = session
-        .getvar(&format!("partition-type:{}", part), true)
-        .ok()
-        .flatten()
-        .filter(|t| matches!(t.as_str(), "f2fs" | "ext4"))
-        .unwrap_or_else(|| default_fs.to_string());
-    let format_cmd = format!("format:{}", fs);
-    let formatted = session.run_fastboot(&[&format_cmd, part], Some(&format!("格式化 {}（{}）", part, fs)), true)?;
-    if formatted.code == 0 {
-        return Ok(());
+/// fastboot 的输出里是否确认擦除或写入了 `partition`。
+/// `fastboot -w` 读不到分区类型时会直接跳过该分区，但仍然返回成功。
+pub fn fastboot_wiped(text: &str, partition: &str) -> bool {
+    let pattern = format!(r"(?i)(erasing|writing) '{}'\s+OKAY", regex::escape(partition));
+    Regex::new(&pattern).map_or(false, |re| re.is_match(text))
+}
+
+/// 清除用户数据，依次尝试：
+/// 1. `fastboot -w`
+/// 2. 逐个分区 `format:<类型>` → `erase`
+/// 3. 处于 fastbootd 时回到 bootloader，再试一遍 1、2
+/// 4. 往 misc 写入 Recovery 指令，让手机下次重启时由 Recovery 清除
+///
+/// 不会返回错误：系统此时已经刷完，清除失败由调用方提示用户手动处理，而不是让整次刷入作废。
+pub fn wipe_userdata(session: &DeviceSession) -> WipeOutcome {
+    if session.dry_run {
+        let _ = session.run_fastboot(&["-w"], Some("fastboot -w 清除 userdata / metadata"), true);
+        return WipeOutcome::Done;
+    }
+    session.clear_scope();
+    let env = FormatEnv::prepare(session);
+    if wipe_in_current_mode(session, &env) {
+        return WipeOutcome::Done;
     }
 
-    let erased = session.run_fastboot(&["erase", part], Some(&format!("擦除 {}", part)), true)?;
-    if erased.code == 0 {
-        session.logger.write(&format!("  {} 已擦除，首次开机时系统会自动重新格式化", part));
-        return Ok(());
+    if session.probe_mode() == Some(true) {
+        session.logger.write("[兜底] 当前在 fastbootd，切换到 bootloader 后重试…");
+        let switched = session
+            .run_fastboot(&["reboot", "bootloader"], Some("重启到 bootloader"), false)
+            .and_then(|_| session.wait_for_mode(false, 90));
+        match switched {
+            Ok(()) if wipe_in_current_mode(session, &env) => return WipeOutcome::Done,
+            Ok(()) => {}
+            Err(e) => session.logger.write(&format!("  切换到 bootloader 失败：{:#}", e)),
+        }
     }
 
-    let lower = erased.text.to_lowercase();
-    let missing = ["does not exist", "no such", "not found", "unknown partition"].iter().any(|k| lower.contains(k));
-    if !required && missing {
+    if request_recovery_wipe(session) {
+        return WipeOutcome::ViaRecovery;
+    }
+    session.logger.write("[失败] 清除数据失败：fastboot -w、format、erase 和 Recovery 指令都没有成功。");
+    WipeOutcome::Failed
+}
+
+fn wipe_in_current_mode(session: &DeviceSession, env: &FormatEnv) -> bool {
+    match env.run(session, &["-w"], "fastboot -w 清除 userdata / metadata") {
+        Ok(res) if res.code == 0 && fastboot_wiped(&res.text, "userdata") => return true,
+        Ok(res) if res.code == 0 => session
+            .logger
+            .write("[兜底] fastboot -w 没有报错，但没有实际清除 userdata，改为逐个分区清除…"),
+        Ok(res) => session
+            .logger
+            .write(&format!("[兜底] fastboot -w 失败（{}），改为逐个分区清除…", res.code)),
+        Err(e) => session.logger.write(&format!("[兜底] fastboot -w 无法执行（{:#}），改为逐个分区清除…", e)),
+    }
+    // 有未完成的系统更新（Virtual A/B 快照）时，bootloader 会拒绝擦除 userdata
+    let _ = session.run_fastboot(&["snapshot-update", "cancel"], Some("取消未完成的系统更新快照"), true);
+
+    for &(part, required) in WIPE_PARTITIONS {
+        if let Err(reason) = wipe_partition(session, env, part, required) {
+            if required {
+                session.logger.write(&format!("  无法清除 {}：\n{}", part, reason));
+                return false;
+            }
+            session.logger.write(&format!("  [警告] {} 没有清除成功，已跳过（不影响开机）：{}", part, reason));
+        }
+    }
+    true
+}
+
+/// 清除单个分区。分区是否存在以手机的回答为准，不靠猜报错文字。
+fn wipe_partition(session: &DeviceSession, env: &FormatEnv, part: &str, required: bool) -> std::result::Result<(), String> {
+    let getvar = |name: &str| session.getvar(&format!("{}:{}", name, part), true).ok().flatten();
+    let fs_type = getvar("partition-type");
+    if !required && fs_type.is_none() && getvar("partition-size").is_none() {
         session.logger.write(&format!("  手机没有 {} 分区，跳过", part));
         return Ok(());
     }
-    bail!("无法清除 {}：\nformat：{}\nerase：{}", part, formatted.text, erased.text)
+
+    let mut errors = Vec::new();
+    let last_line = |text: &str| text.lines().last().unwrap_or("").trim().to_string();
+    // format 需要知道文件系统类型；手机没有报告时只能 erase
+    if let Some(fs) = fs_type.filter(|t| matches!(t.as_str(), "f2fs" | "ext4")) {
+        match env.run(session, &[&format!("format:{}", fs), part], &format!("格式化 {}（{}）", part, fs)) {
+            Ok(res) if res.code == 0 => return Ok(()),
+            Ok(res) => errors.push(format!("format：{}", last_line(&res.text))),
+            Err(e) => errors.push(format!("format：{:#}", e)),
+        }
+    }
+    match session.run_fastboot(&["erase", part], Some(&format!("擦除 {}", part)), true) {
+        Ok(res) if res.code == 0 => {
+            session.logger.write(&format!("  {} 已擦除，首次开机时系统会自动重新格式化", part));
+            Ok(())
+        }
+        Ok(res) => {
+            errors.push(format!("erase：{}", last_line(&res.text)));
+            Err(errors.join("\n"))
+        }
+        Err(e) => {
+            errors.push(format!("erase：{:#}", e));
+            Err(errors.join("\n"))
+        }
+    }
+}
+
+/// misc 分区开头的 bootloader message（command[32] status[32] recovery[768] …，共 2048 字节）：
+/// 让手机下次启动进入 Recovery 并执行 `--wipe_data`，与在系统设置里“恢复出厂设置”走的是同一条路。
+pub fn recovery_wipe_message() -> Vec<u8> {
+    let mut data = vec![0u8; 2048];
+    let command = b"boot-recovery";
+    let recovery = b"recovery\n--wipe_data\n";
+    data[..command.len()].copy_from_slice(command);
+    data[64..64 + recovery.len()].copy_from_slice(recovery);
+    data
+}
+
+fn request_recovery_wipe(session: &DeviceSession) -> bool {
+    session.logger.write("[兜底] fastboot 下无法直接清除数据，改为让 Recovery 在下次重启时清除…");
+    let path = std::env::temp_dir().join(format!("wrion-wipe-misc-{}.img", std::process::id()));
+    if let Err(e) = std::fs::write(&path, recovery_wipe_message()) {
+        session.logger.write(&format!("  无法生成 Recovery 指令文件：{}", e));
+        return false;
+    }
+    let path_arg = path.display().to_string();
+    let res = session.run_fastboot(&["flash", "misc", &path_arg], Some("写入 Recovery 清除数据指令（misc）"), true);
+    let _ = std::fs::remove_file(&path);
+    let ok = res.is_ok_and(|r| r.code == 0);
+    if ok {
+        session.logger.write("  已写入：手机下次重启会先进入 Recovery 自动清除数据，然后再开机。");
+    }
+    ok
 }
 
 pub fn restore_dat_to_raw(
@@ -410,8 +510,12 @@ pub fn restore_dat_to_raw(
     let part_name = name.to_string();
     let handle_clone = app_handle.cloned();
 
-    let out_size = sdat2img(&transfer, dat, raw, 4096, move |done, total| {
+    let out_size = sdat2img(&transfer, dat, raw, 4096, |done, total| {
         let pct = if total > 0 { (done * 100) / total } else { 0 };
+        session.activity(
+            &format!("正在还原 {} 镜像（{}%）", part_name, pct),
+            Some(done as f64 / total.max(1) as f64),
+        );
         if let Some(ref h) = handle_clone {
             let _ = h.emit(
                 "partition_progress",
@@ -468,16 +572,26 @@ pub fn convert_dat_to_sparse(
             "  │  img2simg：{} → sparse…（第 {} 次尝试）",
             name, attempt
         ));
-        let raw_str = raw.display().to_string();
-        let sparse_str = sparse.display().to_string();
         let started = Instant::now();
-        let res = run_process(
-            &profile.img2simg(),
-            &[&raw_str, &sparse_str],
-            Some(&session.logger),
-        )?;
-        if res.code != 0 {
-            bail!("img2simg 转换 {} 失败: {}", name, res.text);
+        session.activity(&format!("正在压缩 {} 镜像，大分区需要一两分钟…", name), None);
+        if profile.uses_external_img2simg() {
+            let raw_str = raw.display().to_string();
+            let sparse_str = sparse.display().to_string();
+            let res = run_process(
+                &profile.img2simg(),
+                &[&raw_str, &sparse_str],
+                Some(&session.logger),
+            )?;
+            if res.code != 0 {
+                bail!("img2simg 转换 {} 失败: {}", name, res.text);
+            }
+        } else {
+            // 刷机包里的 img2simg 是 Windows 程序：其他系统用内置的转换
+            raw_to_sparse(&raw, sparse, |done, total| {
+                let pct = if total > 0 { done * 100 / total } else { 0 };
+                session.activity(&format!("正在压缩 {} 镜像（{}%）", name, pct), None);
+            })
+            .with_context(|| format!("转换 {} 为 sparse 失败", name))?;
         }
 
         let sparse_bytes = sparse.metadata()?.len();
@@ -680,9 +794,7 @@ pub fn wipe_or_init_super(
         session
             .logger
             .write("  │  未检测到 fastbootd，尝试重新进入…");
-        let _ = session.run_fastboot(&["reboot", "fastboot"], Some("reboot fastboot"), true);
-        std::thread::sleep(Duration::from_secs(3));
-        session.wait_for_mode(true, 90)?;
+        session.enter_fastbootd()?;
     }
 
     let _ = session.run_fastboot(
@@ -822,18 +934,30 @@ pub fn flash_dynamic_partition_image(
     );
 }
 
+/// 单个动态分区内部各步骤占的比例：还原 DAT、压缩成 sparse，其余为刷入。
+const CONVERT_SHARE: f64 = 0.30;
+const SPARSE_SHARE: f64 = 0.15;
+
+/// 刷入 super 和全部动态分区。`progress` 是这一阶段在整体进度里的 (起点, 终点) 百分比。
 pub fn flash_dynamic_partitions(
     profile: &FlashProfile,
     session: &mut DeviceSession,
     app_handle: Option<&AppHandle>,
+    progress: (f64, f64),
 ) -> Result<()> {
+    let (start, end) = progress;
+    let width = (end - start).max(0.0);
+    // 前 5% 留给空 super 和进入 fastbootd，其余按各分区大小分配
+    let parts_start = start + width * 0.05;
+    let parts_width = width * 0.95;
+
+    session.set_scope(start, width * 0.03);
+    session.activity("正在准备空 super 镜像…", Some(0.0));
     let empty_super = prepare_empty_super_flash_image(profile, session, app_handle)?;
     flash_empty_super_bootloader(session, &empty_super)?;
 
-    session.run_fastboot(&["reboot", "fastboot"], Some("进入 fastbootd"), false)?;
-    if !session.dry_run {
-        session.wait_for_mode(true, 90)?;
-    }
+    session.clear_scope();
+    session.enter_fastbootd()?;
 
     clear_profile_logical_partitions(profile, session);
 
@@ -841,6 +965,8 @@ pub fn flash_dynamic_partitions(
     std::fs::create_dir_all(&profile.work_dir)?;
 
     let total = profile.dynamic_partitions.len();
+    let total_bytes: u64 = profile.dynamic_partitions.iter().map(|p| p.dat_bytes.max(1)).sum();
+    let mut done_bytes = 0u64;
     for (i, part) in profile.dynamic_partitions.iter().enumerate() {
         let index = i + 1;
         let target = format!("{}{}", part.name, profile.slot_suffix);
@@ -851,6 +977,16 @@ pub fn flash_dynamic_partitions(
             index, total, part.name
         ));
 
+        let part_start = parts_start + parts_width * (done_bytes as f64 / total_bytes as f64);
+        let part_width = parts_width * (part.dat_bytes.max(1) as f64 / total_bytes as f64);
+        if let Some(h) = app_handle {
+            let _ = h.emit(
+                "flash_step",
+                serde_json::json!({ "index": index, "total": total, "label": format!("写入 {}", part.name), "percent": part_start }),
+            );
+        }
+
+        session.set_scope(part_start, part_width * CONVERT_SHARE);
         let flashed_size = convert_dat_to_sparse(
             profile,
             session,
@@ -861,9 +997,14 @@ pub fn flash_dynamic_partitions(
             app_handle,
         )?;
 
+        let flash_start = part_start + part_width * (CONVERT_SHARE + SPARSE_SHARE);
+        session.set_scope(flash_start, part_width * (1.0 - CONVERT_SHARE - SPARSE_SHARE));
+        session.activity(&format!("正在刷入 {}…", target), Some(0.0));
         flash_dynamic_partition_image(session, &target, &sparse, flashed_size)?;
         let _ = std::fs::remove_file(&sparse);
+        done_bytes += part.dat_bytes.max(1);
     }
+    session.clear_scope();
 
     let _ = std::fs::remove_dir_all(&profile.work_dir);
 
@@ -906,13 +1047,36 @@ pub fn initialize_crc(profile: &FlashProfile, session: &DeviceSession) -> Result
     Ok(())
 }
 
-/// 执行完整刷入流程；返回手机是否已重启进系统。
+/// 刷入流程的结果。
+#[derive(Debug, Clone, Copy)]
+pub struct FlashResult {
+    /// 手机是否已收到重启命令
+    pub rebooted: bool,
+    pub wipe: WipeOutcome,
+}
+
+/// 各阶段在整体进度条上的起点（百分比）；最后一项是全部完成。
+/// 写入系统分区（super）耗时最长，占了大部分。
+const STAGE_PERCENT: [f64; 7] = [0.0, 2.0, 9.0, 13.0, 93.0, 98.0, 100.0];
+
+/// 依次执行一组镜像操作，进度均匀分布在 `[start, end]`。
+fn run_image_ops(profile: &FlashProfile, session: &DeviceSession, ops: &[ImageOp], start: f64, end: f64) -> Result<()> {
+    let step = (end - start) / ops.len().max(1) as f64;
+    for (i, op) in ops.iter().enumerate() {
+        session.set_scope(start + step * i as f64, step);
+        run_image_op(profile, session, op)?;
+    }
+    session.clear_scope();
+    Ok(())
+}
+
+/// 执行完整刷入流程。
 pub fn execute_flash_pipeline(
     profile: &FlashProfile,
     mut session: DeviceSession,
     preserve_data: bool,
     app_handle: Option<&AppHandle>,
-) -> Result<bool> {
+) -> Result<FlashResult> {
     let emit_stage = |stage: u32, title: &str| {
         if let Some(h) = app_handle {
             let _ = h.emit(
@@ -920,7 +1084,8 @@ pub fn execute_flash_pipeline(
                 serde_json::json!({
                     "stage": stage,
                     "total": 6,
-                    "title": title
+                    "title": title,
+                    "percent": STAGE_PERCENT[stage as usize - 1]
                 }),
             );
         }
@@ -985,15 +1150,11 @@ pub fn execute_flash_pipeline(
     for name in &profile.pre_erase {
         session.run_fastboot(&["erase", name], Some(&format!("擦除 {}", name)), true)?;
     }
-    for op in &profile.firmware {
-        run_image_op(profile, &session, op)?;
-    }
+    run_image_ops(profile, &session, &profile.firmware, STAGE_PERCENT[1], STAGE_PERCENT[2])?;
 
     // Stage 3: Boot Chain
     emit_stage(3, "补齐 fastbootd 启动链");
-    for op in &profile.boot_chain {
-        run_image_op(profile, &session, op)?;
-    }
+    run_image_ops(profile, &session, &profile.boot_chain, STAGE_PERCENT[2], STAGE_PERCENT[3])?;
     if let Some(ref slot) = profile.set_active_slot {
         session.run_fastboot(
             &["set_active", slot],
@@ -1005,7 +1166,7 @@ pub fn execute_flash_pipeline(
     // Stage 4: Super & Dynamic
     emit_stage(4, "super 与动态分区刷写");
     if !profile.dynamic_partitions.is_empty() {
-        flash_dynamic_partitions(profile, &mut session, app_handle)?;
+        flash_dynamic_partitions(profile, &mut session, app_handle, (STAGE_PERCENT[3], STAGE_PERCENT[4]))?;
     }
 
     // Stage 5: Final Data
@@ -1034,9 +1195,12 @@ pub fn execute_flash_pipeline(
         }
         run_image_op(profile, &session, op)?;
     }
-    if !preserve_data {
-        wipe_userdata(&session)?;
-    }
+    let wipe = if preserve_data {
+        WipeOutcome::Skipped
+    } else {
+        session.activity("正在清除用户数据…", None);
+        wipe_userdata(&session)
+    };
     if let Some(ref slot) = profile.set_active_slot {
         session.run_fastboot(
             &["set_active", slot],
@@ -1047,7 +1211,13 @@ pub fn execute_flash_pipeline(
 
     // Stage 6: Complete
     emit_stage(6, "刷写圆满完成");
+    if wipe == WipeOutcome::Failed {
+        // 带着旧数据开机多半进不了系统：留在 Fastboot，让用户先清除数据
+        session.logger.write("=== 系统已刷入，但数据没有清除成功；手机保持在 Fastboot，不自动重启 ===");
+        return Ok(FlashResult { rebooted: false, wipe });
+    }
     session.logger.write("=== 刷机流程全部完成 ===");
 
-    session.reboot_to_system(profile.reboot_after_success)
+    let rebooted = session.reboot_to_system(profile.reboot_after_success)?;
+    Ok(FlashResult { rebooted, wipe })
 }

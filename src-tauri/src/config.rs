@@ -113,17 +113,25 @@ impl FlashProfile {
     }
 
     pub fn fastboot(&self) -> PathBuf {
+        let name = crate::platform_tools::exe("fastboot");
         match self.platform_tools_dir {
-            Some(ref dir) => dir.join("fastboot.exe"),
-            None => self.resolve_tool(&["platform-tools", "fastboot.exe"]),
+            Some(ref dir) => dir.join(name),
+            None => self.resolve_tool(&["platform-tools", &name]),
         }
     }
 
     pub fn adb(&self) -> PathBuf {
+        let name = crate::platform_tools::exe("adb");
         match self.platform_tools_dir {
-            Some(ref dir) => dir.join("adb.exe"),
-            None => self.resolve_tool(&["platform-tools", "adb.exe"]),
+            Some(ref dir) => dir.join(name),
+            None => self.resolve_tool(&["platform-tools", &name]),
         }
+    }
+
+    /// 是否用刷机包 tools/ 里的 img2simg.exe 转换 sparse。刷机包只带 Windows 版本，
+    /// 其他系统改用内置转换（[`crate::sparse::raw_to_sparse`]），也就不需要 img2simg.exe 和 cygwin1.dll。
+    pub fn uses_external_img2simg(&self) -> bool {
+        cfg!(windows)
     }
 
     pub fn is_official(&self) -> bool {

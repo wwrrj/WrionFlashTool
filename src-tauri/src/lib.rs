@@ -35,6 +35,7 @@ pub fn run() {
             commands::scan_devices,
             commands::run_diagnostics_cmd,
             commands::run_flash_cmd,
+            commands::wipe_data_cmd,
             commands::run_root_flash_cmd,
             commands::root_candidates_cmd,
             commands::run_root_tool_cmd,

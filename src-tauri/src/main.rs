@@ -23,7 +23,7 @@ fn ensure_cli_console() {}
 use std::path::PathBuf;
 use wrion_flash_tool_lib::config::{load_profile, resolve_profile_path};
 use wrion_flash_tool_lib::device::DeviceSession;
-use wrion_flash_tool_lib::flash::{execute_flash_pipeline, gather_environment};
+use wrion_flash_tool_lib::flash::{execute_flash_pipeline, gather_environment, WipeOutcome};
 use wrion_flash_tool_lib::logger::Logger;
 
 fn main() {
@@ -123,11 +123,20 @@ fn main() {
                 std::process::exit(2);
             }
             let session = DeviceSession::new(profile.fastboot(), profile.adb(), logger, false);
-            if let Err(e) = execute_flash_pipeline(&profile, session, false, None) {
-                eprintln!("FLASH FAILED: {}", e);
-                std::process::exit(1);
+            match execute_flash_pipeline(&profile, session, false, None) {
+                Err(e) => {
+                    eprintln!("FLASH FAILED: {}", e);
+                    std::process::exit(1);
+                }
+                Ok(result) if result.wipe == WipeOutcome::Failed => {
+                    eprintln!("系统已刷入，但数据没有清除成功：请进入 Recovery 手动清除数据后再开机。");
+                    std::process::exit(4);
+                }
+                Ok(result) if result.wipe == WipeOutcome::ViaRecovery => {
+                    println!("线刷完成。手机下次重启会先进入 Recovery 自动清除数据。");
+                }
+                Ok(_) => println!("线刷完成。"),
             }
-            println!("线刷完成。");
             return;
         }
 

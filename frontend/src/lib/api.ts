@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { FLASH_STAGES } from '../wizard';
+import { isMac } from './platform';
 import type {
-  BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, FlashOutcome, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
-  FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome,
+  BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
+  FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
 } from '../types';
 
 export const isTauri = () =>
@@ -67,14 +68,29 @@ export function onPreview<T>(name: string, handler: (payload: T) => void) {
   return () => window.removeEventListener(`preview:${name}`, listener);
 }
 
-/** 浏览器预览：模拟刷入的阶段、分区转换进度和日志。 */
+const previewQuery = (name: string) => new URLSearchParams(window.location.search).get(name);
+
+/** 浏览器预览：?wipe=failed / recovery 模拟清除数据失败、改由 Recovery 清除。 */
+const previewWipe = (wanted: boolean): WipeOutcome => {
+  if (!wanted) return 'skipped';
+  const mode = previewQuery('wipe');
+  return mode === 'failed' ? 'failed' : mode === 'recovery' ? 'via_recovery' : 'done';
+};
+
+/** 浏览器预览：模拟“缺驱动”时，等用户点了安装驱动再继续。 */
+let previewDriverInstalled: (() => void) | null = null;
+
+/** 浏览器预览：模拟刷入的阶段、实时动作、整体进度和日志。 */
 async function simulateFlash(preserveData: boolean, reboot: boolean) {
   const titles = FLASH_STAGES.map((s) => s.name);
+  const stageStart = [0, 2, 9, 13, 93, 98];
   const stage = (n: number) => {
-    emitPreview<FlashStageEvent>('flash_stage', { stage: n, total: titles.length, title: titles[n - 1] });
+    emitPreview<FlashStageEvent>('flash_stage', { stage: n, total: titles.length, title: titles[n - 1], percent: stageStart[n - 1] });
     emitPreview('log_line', `--- 阶段 ${n}/${titles.length}：${titles[n - 1]}`);
   };
   const log = (line: string) => emitPreview('log_line', line);
+  const activity = (text: string, percent?: number, waiting = false) =>
+    emitPreview<FlashActivityEvent>('flash_activity', { text, percent, waiting });
   stage(1);
   log('[检查] shennong · 防回滚 1 / 刷机包 1');
   await wait(700);
@@ -90,14 +106,49 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
     await wait(140);
   }
   stage(4);
-  for (const name of ['system', 'system_ext', 'product', 'vendor', 'odm', 'mi_ext']) {
-    for (let percent = 10; percent <= 100; percent += 15) {
-      emitPreview<PartitionProgressEvent>('partition_progress', { name, done: percent, total: 100, percent: Math.min(percent, 100) });
-      await wait(90);
+  // 进入 fastbootd；?driver=prompt 模拟电脑缺少 fastbootd 驱动
+  const promptDriver = previewQuery('driver') === 'prompt' && !isMac;
+  for (let waited = 1; waited <= (promptDriver ? 9 : 3); waited++) {
+    activity(`等待手机进入 Fastbootd… 已等待 ${waited} 秒`, undefined, true);
+    await wait(promptDriver ? 250 : 400);
+  }
+  if (promptDriver) {
+    log('[驱动] 手机已进入 Fastbootd，但电脑缺少 USB 驱动（Android）。');
+    emitPreview<DriverMissingEvent | null>('driver_missing', { mode: 'fastbootd', devices: ['Android'] });
+    await Promise.race([new Promise<void>((resolve) => { previewDriverInstalled = resolve; }), wait(60000)]);
+    previewDriverInstalled = null;
+    emitPreview<DriverMissingEvent | null>('driver_missing', null);
+    log('USB 驱动已生效，手机已识别，继续刷入');
+  }
+  const parts = ['system', 'system_ext', 'product', 'vendor', 'odm', 'mi_ext'];
+  const sizes = [5, 1, 3, 2, 1, 0.2];
+  const totalSize = sizes.reduce((a, b) => a + b, 0);
+  let before = 0;
+  for (const [i, name] of parts.entries()) {
+    const start = 17 + 76 * (before / totalSize);
+    const width = 76 * (sizes[i] / totalSize);
+    emitPreview<FlashStepEvent>('flash_step', { index: i + 1, total: parts.length, label: `写入 ${name}`, percent: start });
+    for (let percent = 20; percent <= 100; percent += 20) {
+      emitPreview<PartitionProgressEvent>('partition_progress', { name, done: percent, total: 100, percent });
+      activity(`正在还原 ${name} 镜像（${percent}%）`, start + width * 0.3 * (percent / 100));
+      await wait(70);
     }
-    log(`[super] ${name} 写入完成`);
+    activity(`正在压缩 ${name} 镜像，大分区需要一两分钟…`);
+    await wait(250);
+    const chunks = Math.max(1, Math.round(sizes[i] * 1.2));
+    for (let chunk = 1; chunk <= chunks; chunk++) {
+      const base = start + width * 0.45;
+      activity(`正在发送 ${name}_a（第 ${chunk}/${chunks} 块，255 MB）`, base + width * 0.55 * ((chunk - 1) / chunks));
+      await wait(450);
+      log(`Sending sparse '${name}_a' ${chunk}/${chunks} (262140 KB) OKAY [  4.8s]`);
+      activity(`手机正在写入 ${name}_a（第 ${chunk}/${chunks} 块）`, base + width * 0.55 * ((chunk - 0.4) / chunks));
+      await wait(250);
+      log(`Writing '${name}_a' OKAY [  1.9s]`);
+    }
+    before += sizes[i];
   }
   stage(5);
+  activity(preserveData ? '保留用户数据' : '正在清除用户数据…');
   log(preserveData ? '[userdata] 保留用户数据' : 'fastboot erase userdata OKAY');
   await wait(600);
   stage(6);
@@ -196,13 +247,15 @@ export const api = {
   },
   usbDriverStatus: async (): Promise<UsbDriverStatus> => {
     if (isTauri()) return invoke('usb_driver_status_cmd');
-    // 预览时地址栏带 ?driver=missing 可模拟缺少驱动
-    const missing = new URLSearchParams(window.location.search).get('driver') === 'missing';
-    return { installed: !missing, missing_devices: missing ? ['Android'] : [] };
+    // 预览时地址栏带 ?driver=missing 可模拟手机插着但缺少驱动，?driver=absent 模拟还没装过驱动
+    if (isMac) return { needed: false, installed: true, missing_devices: [] };
+    const mode = previewQuery('driver');
+    return { needed: true, installed: mode !== 'missing' && mode !== 'absent', missing_devices: mode === 'missing' ? ['Android'] : [] };
   },
   installUsbDriver: async (): Promise<UsbDriverInstallResult> => {
     if (isTauri()) return invoke('install_usb_driver_cmd');
     await wait(800);
+    previewDriverInstalled?.();
     return { reboot_required: false, message: 'USB 驱动已安装' };
   },
   cancelExtract: (): Promise<void> => (isTauri() ? invoke('cancel_extract_cmd') : Promise.resolve()),
@@ -220,13 +273,23 @@ export const api = {
   runFlash: async (args: { chosenSerial: string | null; preserveData: boolean; confirmWord: string; reboot: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_flash_cmd', args);
     await simulateFlash(args.preserveData, args.reboot);
-    return { log_path: 'preview.log', rebooted: args.reboot };
+    const wipe = previewWipe(!args.preserveData);
+    return { log_path: 'preview.log', rebooted: args.reboot && wipe !== 'failed', wipe };
+  },
+  /** 只清除用户数据（刷入结束时清除失败后重试），成功后按选项重启。 */
+  wipeData: async (args: { chosenSerial: string | null; reboot: boolean }): Promise<FlashOutcome> => {
+    if (isTauri()) return invoke('wipe_data_cmd', { ...args, confirmWord: 'WIPE' });
+    emitPreview('log_line', 'fastboot -w');
+    await wait(1200);
+    // 预览里重试一次就成功，方便看两种状态
+    return { log_path: 'preview-wipe.log', rebooted: args.reboot, wipe: 'done' };
   },
   runIdFlash: async (args: { chosenSerial: string | null; idFile: string; reboot: boolean; formatData?: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_id_flash_cmd', { formatData: false, ...args, confirmWord: 'ID' });
     const steps = ['连接手机', '校验机型', '进入 Fastbootd', '刷入 mi_ext', ...(args.formatData ? ['清除数据'] : []), ...(args.reboot ? ['重启手机'] : [])];
     await simulateExpand('id', steps);
-    return { log_path: 'preview-id.log', rebooted: args.reboot };
+    const wipe = previewWipe(Boolean(args.formatData));
+    return { log_path: 'preview-id.log', rebooted: args.reboot && wipe !== 'failed', wipe };
   },
   /** 刷机包目录里文件名像 ID 补丁的文件。 */
   idCandidates: (): Promise<string[]> =>
