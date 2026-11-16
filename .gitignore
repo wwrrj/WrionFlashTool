@@ -30,3 +30,6 @@ __pycache__/
 
 # Website: embedded app build (website/build.ps1)
 website/app/
+
+# Wrion 附加设置安装包，由 website/release-settings.ps1 生成后随网站部署
+website/wrion-settings/
