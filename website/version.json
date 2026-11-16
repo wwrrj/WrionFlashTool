@@ -15,5 +15,18 @@
       "label": "Windows x64",
       "sha256": "d5a4ca00f3492a8b6e73d57a9a7f492e63b2d968f71ad6c9b1c009e6762c48bb"
     }
-  ]
+  ],
+  "wrion_settings": {
+    "version": "1.1.1",
+    "version_code": 111,
+    "date": "2026-11-16",
+    "notes": [
+      "测试附加设置自动更新：检查、通知与应用内安装"
+    ],
+    "apk_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
+    "download_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
+    "min_version": "",
+    "size": 1592998,
+    "sha256": "7d5897f0c0b8f3974993afdaa71b7eef1f941d36282075649503ed67ddcde4b9"
+  }
 }
