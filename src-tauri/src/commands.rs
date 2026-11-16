@@ -245,6 +245,57 @@ pub struct FlashOutcome {
     pub rebooted: bool,
 }
 
+/// 刷入期间阻止电脑自动睡眠：睡眠会断开 USB，刷到一半的手机可能无法开机。
+/// 必须在执行刷入的线程里创建，离开作用域时恢复。
+/// Windows 用 SetThreadExecutionState；macOS 让系统自带的 caffeinate 在刷入期间保持唤醒。
+struct KeepAwake {
+    #[cfg(target_os = "macos")]
+    caffeinate: Option<std::process::Child>,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+impl KeepAwake {
+    fn new() -> Self {
+        #[cfg(windows)]
+        unsafe {
+            const ES_CONTINUOUS: u32 = 0x8000_0000;
+            const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        }
+        KeepAwake {
+            // -i：不进入空闲睡眠；-s：接电源时也不睡眠；-w：本程序退出时 caffeinate 跟着退出
+            #[cfg(target_os = "macos")]
+            caffeinate: std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-i", "-s", "-w", &std::process::id().to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok(),
+        }
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            const ES_CONTINUOUS: u32 = 0x8000_0000;
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(mut child) = self.caffeinate.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[command]
 pub async fn run_flash_cmd(
     app: AppHandle,
@@ -277,6 +328,7 @@ pub async fn run_flash_cmd(
 
     let reboot_after = profile.reboot_after_success;
     let rebooted = tokio::task::spawn_blocking(move || {
+        let _awake = KeepAwake::new();
         if profile.is_official() {
             official::run_official(&profile, session, preserve_data, reboot_after, Some(&app))
         } else {
@@ -404,6 +456,7 @@ pub async fn run_id_flash_cmd(
     let id_p = PathBuf::from(id_file);
 
     let rebooted = tokio::task::spawn_blocking(move || {
+        let _awake = KeepAwake::new();
         run_id_flash(&profile, &mut session, &id_p, format_data, reboot)
     })
     .await
