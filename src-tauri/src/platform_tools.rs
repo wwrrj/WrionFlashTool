@@ -263,3 +263,78 @@ pub fn tools_dir() -> Result<PathBuf> {
 pub fn sgdisk_dir() -> Result<PathBuf> {
     extract_embedded("sgdisk-arm64", SGDISK)
 }
+
+/// 路径是否只含 ASCII 可见字符（没有空格、中文等）。
+///
+/// fastboot 调用 make_f2fs / mke2fs 时把自己的目录和临时文件路径直接拼进命令行，不加引号，
+/// 也不做编码转换；路径里有空格或非 ASCII 字符（常见于 Windows 用户名）时，
+/// `fastboot -w` / `format` 会报 “Cannot generate image”。
+pub fn is_plain_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_graphic()))
+}
+
+/// 一个路径安全、当前用户可写的目录（%ProgramData%\WrionFlashTool 等），找不到时为空。
+fn plain_base_dir() -> Option<PathBuf> {
+    let candidates = [
+        std::env::var_os("ProgramData").map(PathBuf::from),
+        std::env::var_os("PUBLIC").map(PathBuf::from),
+        std::env::var_os("SystemDrive").map(|drive| PathBuf::from(format!("{}\\", drive.to_string_lossy()))),
+    ];
+    candidates.into_iter().flatten().map(|base| base.join("WrionFlashTool")).find(|dir| {
+        is_plain_path(dir) && fs::create_dir_all(dir).is_ok()
+    })
+}
+
+/// 把 `source` 目录里的工具复制到路径安全的目录，返回其中的 fastboot。
+/// 每次都重新复制：这个目录其他用户也能写，不沿用里面已有的文件。
+fn plain_tools_copy(source: &Path, base: &Path) -> Option<PathBuf> {
+    let dest = base.join("format-tools");
+    fs::create_dir_all(&dest).ok()?;
+    for entry in fs::read_dir(source).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let target = dest.join(entry.file_name());
+        if fs::copy(&path, &target).is_err() {
+            // 目标正被占用时，内容一致才算可用
+            let same = fs::read(&path).ok().zip(fs::read(&target).ok()).is_some_and(|(a, b)| a == b);
+            if !same {
+                return None;
+            }
+        }
+    }
+    let fastboot = dest.join(exe("fastboot"));
+    (fastboot.is_file() && complete(&dest)).then_some(fastboot)
+}
+
+/// 清除数据（`fastboot -w` / `format`）使用的 fastboot 和临时目录。
+///
+/// Windows 上当前 fastboot 所在目录或系统临时目录的路径不安全时，换成路径安全的副本 / 目录；
+/// 返回 (fastboot 路径, 需要覆盖的临时目录)。找不到安全目录时保持原样。
+pub fn format_env(fastboot: &Path) -> (PathBuf, Option<PathBuf>) {
+    // 只有 Windows 版 fastboot 会把路径拼进命令行；macOS / Linux 用参数数组启动子进程，不受影响
+    if !cfg!(windows) {
+        return (fastboot.to_path_buf(), None);
+    }
+    let tools_plain = fastboot.parent().is_some_and(is_plain_path);
+    let temp_plain = is_plain_path(&std::env::temp_dir());
+    if tools_plain && temp_plain {
+        return (fastboot.to_path_buf(), None);
+    }
+    let Some(base) = plain_base_dir() else {
+        return (fastboot.to_path_buf(), None);
+    };
+    let program = if tools_plain {
+        None
+    } else {
+        fastboot.parent().and_then(|dir| plain_tools_copy(dir, &base))
+    };
+    let temp = if temp_plain {
+        None
+    } else {
+        let dir = base.join("tmp");
+        fs::create_dir_all(&dir).is_ok().then_some(dir)
+    };
+    (program.unwrap_or_else(|| fastboot.to_path_buf()), temp)
+}

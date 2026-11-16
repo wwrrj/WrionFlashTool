@@ -4,7 +4,7 @@ import { FLASH_STAGES } from '../wizard';
 import { isMac } from './platform';
 import type {
   BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
-  FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome,
+  FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
 } from '../types';
 
 export const isTauri = () =>
@@ -69,6 +69,13 @@ export function onPreview<T>(name: string, handler: (payload: T) => void) {
 }
 
 const previewQuery = (name: string) => new URLSearchParams(window.location.search).get(name);
+
+/** 浏览器预览：?wipe=failed / recovery 模拟清除数据失败、改由 Recovery 清除。 */
+const previewWipe = (wanted: boolean): WipeOutcome => {
+  if (!wanted) return 'skipped';
+  const mode = previewQuery('wipe');
+  return mode === 'failed' ? 'failed' : mode === 'recovery' ? 'via_recovery' : 'done';
+};
 
 /** 浏览器预览：模拟“缺驱动”时，等用户点了安装驱动再继续。 */
 let previewDriverInstalled: (() => void) | null = null;
@@ -266,13 +273,23 @@ export const api = {
   runFlash: async (args: { chosenSerial: string | null; preserveData: boolean; confirmWord: string; reboot: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_flash_cmd', args);
     await simulateFlash(args.preserveData, args.reboot);
-    return { log_path: 'preview.log', rebooted: args.reboot };
+    const wipe = previewWipe(!args.preserveData);
+    return { log_path: 'preview.log', rebooted: args.reboot && wipe !== 'failed', wipe };
+  },
+  /** 只清除用户数据（刷入结束时清除失败后重试），成功后按选项重启。 */
+  wipeData: async (args: { chosenSerial: string | null; reboot: boolean }): Promise<FlashOutcome> => {
+    if (isTauri()) return invoke('wipe_data_cmd', { ...args, confirmWord: 'WIPE' });
+    emitPreview('log_line', 'fastboot -w');
+    await wait(1200);
+    // 预览里重试一次就成功，方便看两种状态
+    return { log_path: 'preview-wipe.log', rebooted: args.reboot, wipe: 'done' };
   },
   runIdFlash: async (args: { chosenSerial: string | null; idFile: string; reboot: boolean; formatData?: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_id_flash_cmd', { formatData: false, ...args, confirmWord: 'ID' });
     const steps = ['连接手机', '校验机型', '进入 Fastbootd', '刷入 mi_ext', ...(args.formatData ? ['清除数据'] : []), ...(args.reboot ? ['重启手机'] : [])];
     await simulateExpand('id', steps);
-    return { log_path: 'preview-id.log', rebooted: args.reboot };
+    const wipe = previewWipe(Boolean(args.formatData));
+    return { log_path: 'preview-id.log', rebooted: args.reboot && wipe !== 'failed', wipe };
   },
   /** 刷机包目录里文件名像 ID 补丁的文件。 */
   idCandidates: (): Promise<string[]> =>

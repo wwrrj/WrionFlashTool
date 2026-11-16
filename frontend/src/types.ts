@@ -134,6 +134,16 @@ export interface DriverMissingEvent {
   devices: string[];
 }
 
+/** 用户数据的清除结果。 */
+export type WipeOutcome =
+  /** 没有清除（保留数据更新） */
+  | 'skipped'
+  /** 已清除 */
+  | 'done'
+  /** 已交给 Recovery：下次重启时先进 Recovery 自动清除 */
+  | 'via_recovery'
+  /** 清除失败：系统已刷入但数据还在，手机停在 Fastboot */
+  | 'failed';
 
 export interface PartitionProgressEvent {
   name: string;
@@ -242,6 +252,7 @@ export interface FlashOutcome {
   log_path: string;
   /** 手机是否已收到重启命令（关闭自动重启或重启失败时为 false） */
   rebooted: boolean;
+  wipe: WipeOutcome;
 }
 
 /** 检查更新的结果（来自网站上的 version.json）。 */

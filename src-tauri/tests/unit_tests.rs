@@ -669,6 +669,42 @@ fn test_fastboot_mode_and_device_list_parsing() {
 }
 
 #[test]
+fn test_wipe_detection_and_recovery_message() {
+    use wrion_flash_tool_lib::flash::{fastboot_wiped, recovery_wipe_message};
+    let ok = "Erasing 'userdata'                                 OKAY [  0.512s]\nErase successful, but not automatically formatting.";
+    assert!(fastboot_wiped(ok, "userdata"));
+    assert!(!fastboot_wiped(ok, "metadata"));
+    // fastboot -w 读不到分区类型时什么都不做，但仍然返回成功
+    assert!(!fastboot_wiped("wipe task partition not found: userdata\nFinished. Total time: 0.002s", "userdata"));
+    assert!(!fastboot_wiped("Erasing 'userdata'    FAILED (remote: 'Check device console.')", "userdata"));
+
+    // bootloader message：command 在 0，recovery 参数在 64，总长 2048
+    let msg = recovery_wipe_message();
+    assert_eq!(msg.len(), 2048);
+    assert_eq!(&msg[..14], b"boot-recovery\0");
+    assert!(msg[14..64].iter().all(|b| *b == 0));
+    assert_eq!(&msg[64..86], b"recovery\n--wipe_data\n\0");
+    assert!(msg[86..].iter().all(|b| *b == 0));
+}
+
+#[test]
+fn test_plain_path_detection() {
+    use std::path::Path;
+    use wrion_flash_tool_lib::platform_tools::{format_env, is_plain_path};
+    assert!(is_plain_path(Path::new(r"C:\ProgramData\WrionFlashTool\format-tools")));
+    assert!(is_plain_path(Path::new(r"C:\Program-Files(x86)\tools")));
+    assert!(!is_plain_path(Path::new(r"C:\Users\Zhang San\AppData\Local\WrionFlashTool")));
+    assert!(!is_plain_path(Path::new(r"C:\Users\张三\AppData\Local\Temp")));
+    assert!(!is_plain_path(Path::new("")));
+
+    // 路径本来就安全时不做任何替换
+    let fastboot = Path::new("/opt/tools/fastboot.exe");
+    if is_plain_path(&std::env::temp_dir()) {
+        assert_eq!(format_env(fastboot), (fastboot.to_path_buf(), None));
+    }
+}
+
+#[test]
 fn test_official_progress_weights_follow_file_size() {
     use wrion_flash_tool_lib::official::{flatten, op_weights, parse_bat};
     let dir = tempdir().unwrap();

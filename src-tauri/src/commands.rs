@@ -5,7 +5,7 @@ use tauri::{AppHandle, command};
 use crate::config::{load_profile, resolve_profile_path, FlashProfile};
 use crate::device::{DeviceSession, EnvReport};
 use crate::expand::{ExpandPlan, ExpandSession, APPLY_STEPS, PLAN_STEPS, RESTORE_STEPS};
-use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env};
+use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env, wipe_userdata, FlashResult, WipeOutcome};
 use crate::idflash::run_id_flash;
 use crate::logger::Logger;
 use crate::rootflash::flash_root_image;
@@ -243,6 +243,8 @@ pub struct FlashOutcome {
     pub log_path: String,
     /// 手机是否已收到重启命令（关闭自动重启或重启失败时为 false）。
     pub rebooted: bool,
+    /// 用户数据的清除结果；failed 时系统已刷入但数据还在，手机停在 Fastboot。
+    pub wipe: WipeOutcome,
 }
 
 /// 刷入期间阻止电脑自动睡眠：睡眠会断开 USB，刷到一半的手机可能无法开机。
@@ -327,10 +329,13 @@ pub async fn run_flash_cmd(
     session.serial = chosen_serial;
 
     let reboot_after = profile.reboot_after_success;
-    let rebooted = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let _awake = KeepAwake::new();
         if profile.is_official() {
+            // 官方脚本自己擦除 / 写入 userdata，命令失败会直接报错
+            let wipe = if preserve_data { WipeOutcome::Skipped } else { WipeOutcome::Done };
             official::run_official(&profile, session, preserve_data, reboot_after, Some(&app))
+                .map(|rebooted| FlashResult { rebooted, wipe })
         } else {
             execute_flash_pipeline(&profile, session, preserve_data, Some(&app))
         }
@@ -339,7 +344,37 @@ pub async fn run_flash_cmd(
     .map_err(|e| e.to_string())?
     .map_err(|e| format!("{:#}", e))?;
 
-    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted })
+    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted: result.rebooted, wipe: result.wipe })
+}
+
+/// 只清除用户数据（刷入结束时清除失败后重试用），成功后按选项重启。
+#[command]
+pub async fn wipe_data_cmd(
+    app: AppHandle,
+    chosen_serial: Option<String>,
+    confirm_word: String,
+    reboot: bool,
+) -> Result<FlashOutcome, String> {
+    if confirm_word.trim() != "WIPE" {
+        return Err("请输入 WIPE 确认清除数据".to_string());
+    }
+    let profile = get_active_profile(None, None)?;
+    let mut logger = Logger::new(Some(app));
+    let log_path = logger.start(&profile.logs_dir, "wrion-wipe").map_err(|e| e.to_string())?;
+    let mut session = DeviceSession::new(profile.fastboot(), profile.adb(), logger, false);
+
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<FlashResult> {
+        let _awake = KeepAwake::new();
+        session.select_device(chosen_serial.as_deref())?;
+        let wipe = wipe_userdata(&session);
+        let rebooted = wipe != WipeOutcome::Failed && session.reboot_to_system(reboot)?;
+        Ok(FlashResult { rebooted, wipe })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{:#}", e))?;
+
+    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted: result.rebooted, wipe: result.wipe })
 }
 
 #[command]
@@ -370,7 +405,7 @@ pub async fn run_root_flash_cmd(
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
 
-    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted })
+    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted, wipe: WipeOutcome::Skipped })
 }
 
 /// 扫描当前线刷包中可用于 KernelSU/APatch 的启动镜像、内核和 kpimg。
@@ -455,7 +490,7 @@ pub async fn run_id_flash_cmd(
     session.serial = chosen_serial;
     let id_p = PathBuf::from(id_file);
 
-    let rebooted = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let _awake = KeepAwake::new();
         run_id_flash(&profile, &mut session, &id_p, format_data, reboot)
     })
@@ -463,7 +498,7 @@ pub async fn run_id_flash_cmd(
     .map_err(|e| e.to_string())?
     .map_err(|e| format!("{:#}", e))?;
 
-    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted })
+    Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted: result.rebooted, wipe: result.wipe })
 }
 
 /// 读取主板 ID（soc0/serial_number）。不需要先选择刷机包；每一步的检查结果和失败时的解决办法都在返回值里。

@@ -28,7 +28,7 @@ import { RunPage } from './pages/RunPage';
 import { WelcomePage } from './pages/WelcomePage';
 import { DEFAULT_OPTIONS } from './wizard';
 import type { FlashOptions, Step } from './wizard';
-import type { EnvReport, FlashProfile, UpdateInfo } from './types';
+import type { EnvReport, FlashProfile, UpdateInfo, WipeOutcome } from './types';
 import './styles/app.css';
 
 export function App() {
@@ -45,6 +45,10 @@ export function App() {
   const [extraLabel, setExtraLabel] = useState<string | null>(null);
   /** 刷入结束时手机是否真的重启了（用于完成页提示）。 */
   const [rebooted, setRebooted] = useState(false);
+  /** 用户数据的清除结果；failed 时完成页提供“重试清除数据”。 */
+  const [wipe, setWipe] = useState<WipeOutcome>('skipped');
+  const [wiping, setWiping] = useState(false);
+  const [wipeError, setWipeError] = useState<string | null>(null);
   /** 本次刷入开始的时间，用于显示已用时。 */
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
@@ -149,6 +153,7 @@ export function App() {
     setError(null);
     setPreparing(true);
     setExtraLabel(null);
+    setWipeError(null);
     setStartedAt(Date.now());
     events.resetProgress();
     setStep('run');
@@ -168,19 +173,49 @@ export function App() {
         reboot: !external && reboot,
       });
       addLog(`[主流程完成] 日志保存于 ${outcome.log_path}`);
+      let wipeResult = outcome.wipe;
       if (external) {
+        // 刷 ID 要再进一次 Fastbootd，会冲掉“让 Recovery 清除数据”的指令；这种情况下刷完 ID 再清除一次
+        const wipeAgain = wipeResult === 'via_recovery' || wipeResult === 'failed';
         setExtraLabel('正在刷入 ID 补丁…');
         addLog('>>> 开始刷入 ID 补丁…');
-        outcome = await api.runIdFlash({ chosenSerial: serial, idFile: options.idPath, reboot });
+        outcome = await api.runIdFlash({ chosenSerial: serial, idFile: options.idPath, reboot: reboot && !wipeAgain });
         addLog(`[ID 补丁完成] 日志保存于 ${outcome.log_path}`);
+        if (wipeAgain) {
+          setExtraLabel('正在清除用户数据…');
+          addLog('>>> 重新清除用户数据…');
+          outcome = await api.wipeData({ chosenSerial: serial, reboot });
+          wipeResult = outcome.wipe;
+        }
       }
+      setWipe(wipeResult);
       setRebooted(outcome.rebooted);
-      if (reboot && !outcome.rebooted) addLog('[提示] 手机没有自动重启，请长按电源键手动重启');
+      if (wipeResult === 'failed') addLog('[注意] 系统已刷入，但数据没有清除成功，手机停在 Fastboot');
+      else if (reboot && !outcome.rebooted) addLog('[提示] 手机没有自动重启，请长按电源键手动重启');
       setStep('done');
     } catch (e) {
       const message = errorMessage(e);
       addLog(`[失败] ${message}`);
       setError(message);
+    }
+  };
+
+  /** 完成页上的“重试清除数据”：只重做清除这一步，不重新刷入系统。 */
+  const retryWipe = async () => {
+    setWiping(true);
+    setWipeError(null);
+    addLog('>>> 重试清除用户数据…');
+    try {
+      const outcome = await api.wipeData({ chosenSerial: devices.selectedSerial, reboot: options.reboot });
+      setWipe(outcome.wipe);
+      setRebooted(outcome.rebooted);
+      if (outcome.wipe === 'failed') setWipeError('还是没有清除成功。请按上面的第 2 步进入 Recovery 手动清除数据；失败原因见日志。');
+    } catch (e) {
+      const message = errorMessage(e);
+      addLog(`[清除数据失败] ${message}`);
+      setWipeError(message);
+    } finally {
+      setWiping(false);
     }
   };
 
@@ -211,7 +246,7 @@ export function App() {
       setStep(returnStep);
     }
   };
-  const busy = running || toolBusy;
+  const busy = running || toolBusy || wiping;
   const isOfficial = profile?.kind === 'official';
   const tools: SidebarTool[] = [
     {
@@ -257,7 +292,7 @@ export function App() {
     device ? `${device.product || '机型待识别'} · ${modeLabel(device.mode)}` : null,
     options.mode ? (options.mode === 'clean' ? '完整线刷（清空数据）' : '保留数据更新') : null,
     step === 'done' ? '已完成' : step === 'run' ? (preparing ? '正在预检' : '正在刷入') : null,
-    step === 'done' ? '刷入成功' : null,
+    step === 'done' ? (wipe === 'failed' ? '数据未清除' : '刷入成功') : null,
   ];
 
   return (
@@ -296,7 +331,12 @@ export function App() {
           onInstallDriver={() => events.setDriverMissing({ mode: 'fastbootd', devices: [] })}
         />
       )}
-      {step === 'done' && <DonePage rebootWanted={options.reboot} rebooted={rebooted} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder} />}
+      {step === 'done' && (
+        <DonePage
+          rebootWanted={options.reboot} rebooted={rebooted} wipe={wipe} wiping={wiping} wipeError={wipeError}
+          onRetryWipe={() => void retryWipe()} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder}
+        />
+      )}
       {step === 'expand' && profile?.expansion && (
         <ExpandPage config={profile.expansion} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={exitExpand} />
       )}

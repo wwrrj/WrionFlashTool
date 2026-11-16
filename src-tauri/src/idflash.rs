@@ -3,7 +3,7 @@ use crate::device::DeviceSession;
 use crate::expand::ExpandProgress;
 use crate::flash::{
     is_overflow_flash_error, logical_flash_size, recreate_logical_partition, wipe_userdata,
-    MIN_LOGICAL_FLASH_BYTES,
+    FlashResult, WipeOutcome, MIN_LOGICAL_FLASH_BYTES,
 };
 use crate::sdat2img::sdat2img;
 use crate::sparse::is_android_sparse;
@@ -178,7 +178,7 @@ pub fn flash_mi_ext_image(session: &DeviceSession, image: &Path, work_dir: &Path
     Ok(())
 }
 
-pub fn format_userdata_metadata(session: &DeviceSession) -> Result<()> {
+pub fn format_userdata_metadata(session: &DeviceSession) -> WipeOutcome {
     session.logger.write("  格式化 Data（fastboot -w）…");
     wipe_userdata(session)
 }
@@ -197,7 +197,7 @@ pub fn run_id_flash(
     id_file: &Path,
     format_data: bool,
     reboot: bool,
-) -> Result<bool> {
+) -> Result<FlashResult> {
     let steps = ID_STEPS[(format_data as usize) * 2 + reboot as usize];
     let mark = |session: &DeviceSession, step: &str| {
         let current = steps.iter().position(|s| *s == step).unwrap_or(steps.len());
@@ -226,9 +226,16 @@ pub fn run_id_flash(
     flash_mi_ext_image(session, &resolved, &profile.work_dir)?;
     session.logger.write("  ID 补丁刷入完成。");
 
+    let mut wipe = WipeOutcome::Skipped;
     if format_data {
         mark(session, "清除数据");
-        format_userdata_metadata(session)?;
+        wipe = format_userdata_metadata(session);
+    }
+    if wipe == WipeOutcome::Failed {
+        // 带着旧数据开机多半进不了系统：留在 Fastboot，让用户先清除数据
+        session.logger.write("  ID 补丁已刷入，但数据没有清除成功；手机保持在 Fastboot，不自动重启。");
+        mark(session, "");
+        return Ok(FlashResult { rebooted: false, wipe });
     }
 
     if reboot {
@@ -236,5 +243,5 @@ pub fn run_id_flash(
     }
     let rebooted = session.reboot_to_system(reboot)?;
     mark(session, "");
-    Ok(rebooted)
+    Ok(FlashResult { rebooted, wipe })
 }
