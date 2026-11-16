@@ -234,3 +234,119 @@ pub fn build_android_sparse_from_raw(
     }
     Ok(out_path.to_path_buf())
 }
+
+/// 把 raw 镜像转换成 Android sparse 镜像，效果与 platform-tools 的 img2simg 相同：
+/// 内容相同的 4 字节重复块（包括全零块）写成 FILL，其他写成 RAW。
+/// 不依赖外部程序，macOS / Linux 上用它代替刷机包里 Windows 版的 img2simg.exe。
+///
+/// `progress(已处理字节, 总字节)`；返回 sparse 文件大小。
+pub fn raw_to_sparse(raw_path: &Path, out_path: &Path, mut progress: impl FnMut(u64, u64)) -> Result<u64> {
+    use std::io::{BufReader, BufWriter, Seek, SeekFrom};
+    const BLOCK: usize = 4096;
+    /// 单个 RAW chunk 最多这么多块（64 MiB），和 libsparse 的习惯相近
+    const MAX_RAW_BLOCKS: u32 = 16 * 1024;
+
+    let raw = File::open(raw_path).with_context(|| format!("无法打开 raw 镜像：{:?}", raw_path))?;
+    let raw_len = raw.metadata()?.len();
+    let total_blocks = raw_len.div_ceil(BLOCK as u64);
+    let total_blocks_u32 = u32::try_from(total_blocks).map_err(|_| anyhow!("镜像过大，无法转换为 sparse：{} 字节", raw_len))?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut out = BufWriter::with_capacity(
+        4 * 1024 * 1024,
+        File::create(out_path).with_context(|| format!("无法创建 sparse 镜像：{:?}", out_path))?,
+    );
+
+    let write_header = |out: &mut BufWriter<File>, chunks: u32| -> Result<()> {
+        out.write_u32::<LittleEndian>(SPARSE_MAGIC)?;
+        out.write_u16::<LittleEndian>(1)?;
+        out.write_u16::<LittleEndian>(0)?;
+        out.write_u16::<LittleEndian>(28)?;
+        out.write_u16::<LittleEndian>(12)?;
+        out.write_u32::<LittleEndian>(BLOCK as u32)?;
+        out.write_u32::<LittleEndian>(total_blocks_u32)?;
+        out.write_u32::<LittleEndian>(chunks)?;
+        out.write_u32::<LittleEndian>(0)?;
+        Ok(())
+    };
+    // chunk 数要写完才知道，先占位，最后回头改
+    write_header(&mut out, 0)?;
+
+    /// 正在累积的 chunk
+    enum Pending {
+        None,
+        Fill { value: [u8; 4], blocks: u32 },
+        Raw { data: Vec<u8>, blocks: u32 },
+    }
+    let mut chunks = 0u32;
+    let flush = |out: &mut BufWriter<File>, pending: &mut Pending, chunks: &mut u32| -> Result<()> {
+        match std::mem::replace(pending, Pending::None) {
+            Pending::None => return Ok(()),
+            Pending::Fill { value, blocks } => {
+                out.write_u16::<LittleEndian>(CHUNK_FILL)?;
+                out.write_u16::<LittleEndian>(0)?;
+                out.write_u32::<LittleEndian>(blocks)?;
+                out.write_u32::<LittleEndian>(16)?;
+                out.write_all(&value)?;
+            }
+            Pending::Raw { data, blocks } => {
+                out.write_u16::<LittleEndian>(CHUNK_RAW)?;
+                out.write_u16::<LittleEndian>(0)?;
+                out.write_u32::<LittleEndian>(blocks)?;
+                out.write_u32::<LittleEndian>(12 + data.len() as u32)?;
+                out.write_all(&data)?;
+            }
+        }
+        *chunks += 1;
+        Ok(())
+    };
+
+    let mut reader = BufReader::with_capacity(4 * 1024 * 1024, raw);
+    let mut pending = Pending::None;
+    let mut block = [0u8; BLOCK];
+    let mut done = 0u64;
+    let mut last_report = 0u64;
+    progress(0, raw_len);
+    for _ in 0..total_blocks {
+        // 最后一块不足 4096 字节时补零（调用方通常已按 4096 对齐）
+        let mut filled = 0;
+        while filled < BLOCK {
+            let n = reader.read(&mut block[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        block[filled..].fill(0);
+        done += filled as u64;
+
+        let value = [block[0], block[1], block[2], block[3]];
+        let uniform = block.chunks_exact(4).all(|w| w == value);
+        pending = match (pending, uniform) {
+            (Pending::Fill { value: v, blocks }, true) if v == value => Pending::Fill { value: v, blocks: blocks + 1 },
+            (Pending::Raw { mut data, blocks }, false) if blocks < MAX_RAW_BLOCKS => {
+                data.extend_from_slice(&block);
+                Pending::Raw { data, blocks: blocks + 1 }
+            }
+            (mut previous, _) => {
+                flush(&mut out, &mut previous, &mut chunks)?;
+                if uniform {
+                    Pending::Fill { value, blocks: 1 }
+                } else {
+                    Pending::Raw { data: block.to_vec(), blocks: 1 }
+                }
+            }
+        };
+        if done - last_report >= 32 * 1024 * 1024 {
+            last_report = done;
+            progress(done, raw_len);
+        }
+    }
+    flush(&mut out, &mut pending, &mut chunks)?;
+    out.seek(SeekFrom::Start(0))?;
+    write_header(&mut out, chunks)?;
+    out.flush()?;
+    progress(raw_len, raw_len);
+    Ok(std::fs::metadata(out_path)?.len())
+}

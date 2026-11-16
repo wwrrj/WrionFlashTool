@@ -19,7 +19,9 @@ interface DevicePageProps {
 export function DevicePage({ devices, profile, checking, checkError, onBack, onCheck }: DevicePageProps) {
   const { devices: list, current, scanning, scanError } = devices;
   const driver = useUsbDriver(list.length === 0 && !checking);
-  const missingDriver = (driver.status?.missing_devices.length ?? 0) > 0;
+  const missingDriver = driver.needed && (driver.status?.missing_devices.length ?? 0) > 0;
+  // FlashProfile 刷机包刷入时要切换到 Fastbootd：它和 Fastboot 是两个 USB 设备，驱动要另外匹配
+  const suggestDriver = driver.needed && profile.kind !== 'official' && driver.status?.installed === false && !driver.result;
   const installDriver = () => void driver.install().then(() => devices.scan());
   const matches = (product?: string | null) => !product || profile.codenames.includes(product);
   const mismatch = current ? !matches(current.product) : false;
@@ -76,7 +78,7 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
               <li>小米手机进入 Fastboot：关机后，同时按住 <b>音量下 + 电源键</b>，看到 FASTBOOT 画面后松手</li>
               <li>换一根数据线或换一个 USB 口；不要使用 USB 扩展坞</li>
             </ul>
-            <div className="driver-row">
+            {driver.needed && <div className="driver-row">
               <ShieldCheck size={16} />
               <span>
                 <strong>Android USB 驱动</strong>
@@ -85,7 +87,7 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
               <button className="btn small" onClick={installDriver} disabled={driver.installing}>
                 {driver.installing ? <Loader2 size={13} className="spin" /> : null}{driver.status?.installed ? '重新安装' : '安装驱动'}
               </button>
-            </div>
+            </div>}
           </details>
           {scanError && <small className="bad">{scanError}</small>}
         </section>
@@ -110,6 +112,20 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
           <button className="link-btn rescan" onClick={() => void devices.scan()} disabled={scanning}>
             {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} 重新查找
           </button>
+          {suggestDriver && !mismatch && (
+            <div className="driver-alert wide">
+              <TriangleAlert size={18} />
+              <div>
+                <strong>建议先安装 USB 驱动</strong>
+                <span>刷入中途手机会切换到 Fastbootd 模式，电脑需要另一份驱动才能识别它。这台电脑还没有安装本工具自带的驱动，现在装好可以避免中途卡在“等待手机”。</span>
+              </div>
+              <button className="btn" onClick={installDriver} disabled={driver.installing}>
+                {driver.installing ? <><Loader2 size={15} className="spin" /> 正在安装…</> : <><Usb size={15} /> 安装驱动</>}
+              </button>
+            </div>
+          )}
+          {driver.result && <div className="callout info"><CheckCircle2 size={16} /><span>{driver.result.message}{driver.result.reboot_required ? '。' : '，可以继续下一步。'}</span></div>}
+          {driver.error && <div className="callout danger"><TriangleAlert size={16} /><span style={{ whiteSpace: 'pre-wrap' }}>{driver.error}</span></div>}
           {mismatch && <div className="callout danger"><TriangleAlert size={16} /><span>这台手机是 <b className="mono">{current?.product}</b>，而当前刷机包适用于 <b className="mono">{profile.codenames.join(' / ')}</b>。刷入不匹配的 ROM 可能导致手机无法开机，请更换刷机包或手机。</span></div>}
           {!mismatch && current?.mode === 'device' && <p className="hint-line">手机目前是开机状态，检查时工具会自动把它重启到 Fastboot 模式。</p>}
         </div>

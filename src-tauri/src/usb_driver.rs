@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
+#[cfg(windows)]
 macro_rules! embed {
     ($($name:literal),* $(,)?) => {
         &[$(($name, include_bytes!(concat!("../resources/usb-driver/", $name)) as &[u8])),*]
@@ -21,6 +22,8 @@ macro_rules! embed {
 pub const INF_NAME: &str = "android_winusb.inf";
 
 /// (相对路径, 内容)。.inf 必须保持原始字节，否则与 .cat 签名不符。
+/// 只有 Windows 需要：macOS / Linux 自带 ADB 与 Fastboot 所需的 USB 支持，不内置这些文件。
+#[cfg(windows)]
 const FILES: &[(&str, &[u8])] = embed![
     "android_winusb.inf",
     "android_winusb.cat",
@@ -35,8 +38,13 @@ const FILES: &[(&str, &[u8])] = embed![
     "i386/NOTICE.txt",
 ];
 
+#[cfg(not(windows))]
+const FILES: &[(&str, &[u8])] = &[];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DriverStatus {
+    /// 这个系统需要单独安装驱动（只有 Windows 需要）；为 false 时界面不显示任何驱动相关内容。
+    pub needed: bool,
     /// 系统驱动库里已有这份驱动。
     pub installed: bool,
     /// 已连接、但缺少驱动的 Android 接口名称。
@@ -80,7 +88,7 @@ fn powershell(script: &str) -> Result<std::process::Output> {
 
 /// 缺少驱动的 Android 接口（ADB 或 Fastboot）。
 #[cfg(windows)]
-fn missing_devices() -> Vec<String> {
+pub fn missing_devices() -> Vec<String> {
     let script = "Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode<>0' | \
         Where-Object { (($_.CompatibleID + $_.HardwareID) -join ' ') -match 'Class_FF&SubClass_42' } | \
         ForEach-Object { $_.Name }";
@@ -90,19 +98,24 @@ fn missing_devices() -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn missing_devices() -> Vec<String> {
+pub fn missing_devices() -> Vec<String> {
     Vec::new()
 }
 
 pub fn status() -> DriverStatus {
-    DriverStatus { installed: installed_in_driver_store(), missing_devices: missing_devices() }
+    if !cfg!(windows) {
+        return DriverStatus { needed: false, installed: true, missing_devices: Vec::new() };
+    }
+    DriverStatus { needed: true, installed: installed_in_driver_store(), missing_devices: missing_devices() }
 }
 
 /// 释放驱动文件，返回 .inf 路径。
 pub fn extract() -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    if FILES.is_empty() {
+        bail!("这个系统不需要安装 USB 驱动");
+    }
     let key: usize = FILES.iter().map(|(_, d)| d.len()).sum();
-    let dir = base.join("WrionFlashTool").join(format!("usb-driver-{:x}", key));
+    let dir = crate::platform_tools::cache_base_dir().join(format!("usb-driver-{:x}", key));
     for (name, data) in FILES {
         let path = dir.join(name);
         if fs::metadata(&path).is_ok_and(|m| m.len() == data.len() as u64) {

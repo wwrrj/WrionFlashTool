@@ -115,7 +115,35 @@ export interface FlashStageEvent {
   stage: number;
   total: number;
   title: string;
+  /** 这个阶段开始时的整体进度（0–100）；官方包按命令计算进度，没有这个字段 */
+  percent?: number | null;
 }
+
+/** 后端实时上报的当前动作，例如 “正在发送 super（第 3/12 块，256 MB）”。 */
+export interface FlashActivityEvent {
+  text: string;
+  /** 整体进度（0–100）；这条动作不对应进度时为空 */
+  percent?: number | null;
+  /** 正在等待手机出现（重启、切换模式） */
+  waiting: boolean;
+}
+
+/** 等待手机切换模式时发现它已连接但缺少 USB 驱动；驱动生效后后端会再推送 null。 */
+export interface DriverMissingEvent {
+  mode: 'fastbootd' | 'fastboot';
+  devices: string[];
+}
+
+/** 用户数据的清除结果。 */
+export type WipeOutcome =
+  /** 没有清除（保留数据更新） */
+  | 'skipped'
+  /** 已清除 */
+  | 'done'
+  /** 已交给 Recovery：下次重启时先进 Recovery 自动清除 */
+  | 'via_recovery'
+  /** 清除失败：系统已刷入但数据还在，手机停在 Fastboot */
+  | 'failed';
 
 export interface PartitionProgressEvent {
   name: string;
@@ -196,14 +224,18 @@ export interface OfficialInfo {
   keep_data_script?: string | null;
 }
 
-/** 官方包逐条执行脚本时的进度。 */
+/** 逐条执行时的进度：官方包的每条脚本命令，或 FlashProfile 包的每个动态分区。 */
 export interface FlashStepEvent {
   index: number;
   total: number;
   label: string;
+  /** 这一步开始时的整体进度（0–100） */
+  percent?: number | null;
 }
 
 export interface UsbDriverStatus {
+  /** 这个系统需要单独安装驱动（只有 Windows 需要）；为 false 时不显示任何驱动相关内容 */
+  needed: boolean;
   /** 系统里已有内置的 Android USB 驱动 */
   installed: boolean;
   /** 已连接但缺少驱动的 Android 接口 */
@@ -220,6 +252,7 @@ export interface FlashOutcome {
   log_path: string;
   /** 手机是否已收到重启命令（关闭自动重启或重启失败时为 false） */
   rebooted: boolean;
+  wipe: WipeOutcome;
 }
 
 /** 检查更新的结果（来自网站上的 version.json）。 */

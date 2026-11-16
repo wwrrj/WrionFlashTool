@@ -201,16 +201,20 @@ impl Reader<'_> {
         match platform_tools::tools_dir() {
             Ok(dir) => {
                 self.pass("准备 ADB 工具", None);
-                Ok(Tools { adb: dir.join("adb.exe"), fastboot: dir.join("fastboot.exe") })
+                Ok(Tools { adb: dir.join(platform_tools::exe("adb")), fastboot: dir.join(platform_tools::exe("fastboot")) })
             }
             Err(e) => Err(self.fail("准备 ADB 工具", Problem::new(
                 "tools",
                 "无法准备内置的 ADB 工具",
                 format!("{:#}", e),
-                &[
-                    "杀毒软件可能拦截了 adb.exe：请把 Wrion FlashTool 加入信任列表后重试",
-                    "确认 C 盘还有剩余空间",
-                ],
+                if cfg!(windows) {
+                    &[
+                        "杀毒软件可能拦截了 adb.exe：请把 Wrion FlashTool 加入信任列表后重试",
+                        "确认 C 盘还有剩余空间",
+                    ]
+                } else {
+                    &["确认系统盘还有剩余空间", "确认本工具有权限写入用户目录下的 Library/Caches"]
+                },
             ))),
         }
     }
@@ -229,12 +233,20 @@ impl Reader<'_> {
             "adb_server",
             "ADB 服务启动失败",
             detail,
-            &[
-                "关闭手机助手类软件：360 手机助手、豌豆荚、应用宝、爱思助手、小米手机助手等",
-                "关闭安卓模拟器：雷电、MuMu、夜神、逍遥、BlueStacks 等",
-                "仍然不行：打开任务管理器，结束所有 adb.exe 进程",
-                "然后点“重启 ADB 服务”，再重新读取",
-            ],
+            if cfg!(windows) {
+                &[
+                    "关闭手机助手类软件：360 手机助手、豌豆荚、应用宝、爱思助手、小米手机助手等",
+                    "关闭安卓模拟器：雷电、MuMu、夜神、逍遥、BlueStacks 等",
+                    "仍然不行：打开任务管理器，结束所有 adb.exe 进程",
+                    "然后点“重启 ADB 服务”，再重新读取",
+                ]
+            } else {
+                &[
+                    "关闭 Android Studio、安卓模拟器等自带 ADB 的软件",
+                    "仍然不行：打开“活动监视器”，结束所有名为 adb 的进程（或在终端运行 killall adb）",
+                    "然后点“重启 ADB 服务”，再重新读取",
+                ]
+            },
         ).action(FixAction::RestartAdb).raw(&res.text)))
     }
 
@@ -545,9 +557,15 @@ fn port_owner(port: u16) -> Option<String> {
     Some(if name.is_empty() { format!("PID {}", pid) } else { format!("{}（PID {}）", name, pid) })
 }
 
+/// macOS / Linux：用 lsof 查询监听该端口的程序。
 #[cfg(not(windows))]
-fn port_owner(_port: u16) -> Option<String> {
-    None
+fn port_owner(port: u16) -> Option<String> {
+    let addr = format!("-iTCP:{}", port);
+    let out = run_process_timeout(Path::new("lsof"), &["-nP", &addr, "-sTCP:LISTEN", "-Fpc"], None, Duration::from_secs(10)).ok()?;
+    // -F 输出：p<pid> 一行，c<命令名> 一行
+    let pid = out.stdout.lines().find_map(|l| l.strip_prefix('p'))?.to_string();
+    let name = out.stdout.lines().find_map(|l| l.strip_prefix('c')).unwrap_or("").to_string();
+    Some(if name.is_empty() { format!("PID {}", pid) } else { format!("{}（PID {}）", name, pid) })
 }
 
 /// 按步骤读取主板 ID；任何一步失败都会在结果里给出原因和解决办法，不会返回错误。
@@ -567,7 +585,7 @@ pub fn run_fix(logger: &Logger, action: FixAction, serial: Option<&str>) -> anyh
     let dir = platform_tools::tools_dir()?;
     match action {
         FixAction::RestartAdb => {
-            let adb = dir.join("adb.exe");
+            let adb = dir.join(platform_tools::exe("adb"));
             let _ = run_process_timeout(&adb, &["kill-server"], Some(logger), Duration::from_secs(15));
             let res = run_process_timeout(&adb, &["start-server"], Some(logger), Duration::from_secs(30))?;
             if res.code != 0 {
@@ -577,7 +595,7 @@ pub fn run_fix(logger: &Logger, action: FixAction, serial: Option<&str>) -> anyh
             Ok("ADB 服务已重启".to_string())
         }
         FixAction::RebootSystem => {
-            let fastboot = dir.join("fastboot.exe");
+            let fastboot = dir.join(platform_tools::exe("fastboot"));
             let mut args = Vec::new();
             if let Some(s) = serial {
                 args.extend(["-s", s]);

@@ -463,6 +463,7 @@ fn test_official_package_loads_as_profile() {
     assert!(format!("{:#}", load_official(root).unwrap_err()).contains("super.img"));
 }
 
+#[cfg(windows)]
 #[test]
 fn test_embedded_platform_tools_are_complete() {
     let dir = wrion_flash_tool_lib::platform_tools::tools_dir().unwrap();
@@ -472,6 +473,108 @@ fn test_embedded_platform_tools_are_complete() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn test_embedded_platform_tools_are_complete() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = wrion_flash_tool_lib::platform_tools::tools_dir().unwrap();
+    // 释放到 ~/Library/Caches，不含空格
+    assert!(dir.to_string_lossy().contains("Library/Caches/WrionFlashTool"), "{dir:?}");
+    // make_f2fs 通过 @loader_path/lib64 加载 libc++.dylib
+    for name in ["fastboot", "adb", "make_f2fs", "mke2fs", "mke2fs.conf", "lib64/libc++.dylib"] {
+        assert!(dir.join(name).is_file(), "缺少 {name}：{dir:?}");
+    }
+    for name in ["fastboot", "adb", "make_f2fs", "mke2fs"] {
+        let mode = std::fs::metadata(dir.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o755, 0o755, "{name} 没有执行权限");
+    }
+    // 释放出来的程序能直接运行（签名完好、依赖齐全）
+    for (name, args) in [("fastboot", &["--version"][..]), ("adb", &["version"][..]), ("make_f2fs", &["-h"][..])] {
+        let out = std::process::Command::new(dir.join(name)).args(args).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!text.contains("Library not loaded") && !text.is_empty(), "{name} 无法运行：{text}");
+    }
+    let fastboot = std::process::Command::new(dir.join("fastboot")).arg("--version").output().unwrap();
+    assert!(fastboot.status.success() && String::from_utf8_lossy(&fastboot.stdout).contains("fastboot version"));
+}
+
+#[test]
+fn test_platform_dirs_and_driver_status() {
+    use wrion_flash_tool_lib::platform_tools::{app_data_dir, exe};
+    assert!(app_data_dir().ends_with("WrionFlashTool"));
+    let status = wrion_flash_tool_lib::usb_driver::status();
+    if cfg!(windows) {
+        assert_eq!(exe("adb"), "adb.exe");
+        assert!(status.needed);
+    } else {
+        assert_eq!(exe("adb"), "adb");
+        // macOS / Linux 不需要驱动：界面不应提示安装
+        assert!(!status.needed && status.installed && status.missing_devices.is_empty());
+        assert!(wrion_flash_tool_lib::usb_driver::extract().is_err());
+    }
+    if cfg!(target_os = "macos") {
+        assert!(app_data_dir().to_string_lossy().contains("Library/Application Support"));
+    }
+}
+
+#[test]
+fn test_df_output_parsing() {
+    use wrion_flash_tool_lib::rompkg::parse_df_available;
+    let text = "Filesystem     1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5    971350180 612345678 312345678    67%    /System/Volumes/Data\n";
+    assert_eq!(parse_df_available(text), Some(312345678 * 1024));
+    assert_eq!(parse_df_available(""), None);
+    assert_eq!(parse_df_available("Filesystem 1024-blocks Used Available\n"), None);
+}
+
+#[test]
+fn test_raw_to_sparse_roundtrip() {
+    use wrion_flash_tool_lib::sparse::{extract_sparse_prefix, raw_to_sparse, CHUNK_FILL, CHUNK_RAW, SPARSE_MAGIC};
+    let dir = tempdir().unwrap();
+    let raw = dir.path().join("system.raw.img");
+    let sparse = dir.path().join("system.img");
+    let back = dir.path().join("back.img");
+
+    // 数据块、全零块、重复图案块交错，最后一块不满 4096 字节
+    let mut data = Vec::new();
+    data.extend((0..3 * 4096).map(|i| (i * 7 % 251) as u8));
+    data.extend(std::iter::repeat(0u8).take(20 * 4096));
+    data.extend(std::iter::repeat([0xde, 0xad, 0xbe, 0xef]).take(5 * 1024).flatten());
+    data.extend((0..4096).map(|i| (i % 13) as u8));
+    data.extend(std::iter::repeat(0u8).take(4096));
+    data.extend((0..1000).map(|i| (i % 17) as u8));
+    std::fs::write(&raw, &data).unwrap();
+
+    let mut reports = 0;
+    let size = raw_to_sparse(&raw, &sparse, |done, total| {
+        assert!(done <= total);
+        reports += 1;
+    })
+    .unwrap();
+    assert!(reports >= 2);
+    let bytes = std::fs::read(&sparse).unwrap();
+    assert_eq!(size, bytes.len() as u64);
+    // 全零和重复图案压成 FILL，sparse 文件明显小于原始镜像
+    assert!(bytes.len() < data.len() / 3, "{} vs {}", bytes.len(), data.len());
+    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), SPARSE_MAGIC);
+    let total_blocks = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+    let chunks = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
+    assert_eq!(total_blocks as usize, data.len().div_ceil(4096));
+    // RAW(3) FILL0(20) FILL(5) RAW(1) FILL0(1) RAW(1，补零)
+    assert_eq!(chunks, 6);
+    let first_type = u16::from_le_bytes(bytes[28..30].try_into().unwrap());
+    assert_eq!(first_type, CHUNK_RAW);
+    let second_offset = 28 + 12 + 3 * 4096;
+    assert_eq!(u16::from_le_bytes(bytes[second_offset..second_offset + 2].try_into().unwrap()), CHUNK_FILL);
+
+    // 还原后与原始内容一致（末尾补零到整块）
+    let written = extract_sparse_prefix(&sparse, &back, usize::MAX).unwrap();
+    let mut expected = data.clone();
+    expected.resize(data.len().div_ceil(4096) * 4096, 0);
+    assert_eq!(written, expected.len());
+    assert_eq!(std::fs::read(&back).unwrap(), expected);
+}
+
+#[cfg(windows)]
 #[test]
 fn test_usb_driver_extracts_signed_package_intact() {
     use wrion_flash_tool_lib::usb_driver::extract;
@@ -517,4 +620,166 @@ fn test_update_version_compare() {
     assert!(!info.required);
     assert!(evaluate(manifest("2.1.0", "", "http://example.com"), "2.0.0").is_err());
     assert!(evaluate(manifest("latest", "", url), "2.0.0").is_err());
+}
+
+#[test]
+fn test_fastboot_activity_parsing() {
+    use wrion_flash_tool_lib::device::parse_fastboot_activity;
+    let mut chunk = None;
+
+    // sparse 分块：发送中、发送完成、写入中、写入完成，进度依次前进
+    let sending = parse_fastboot_activity("Sending sparse 'super' 3/12 (262140 KB)", &mut chunk).unwrap();
+    assert_eq!(chunk, Some((3, 12)));
+    assert!(sending.text.contains("super") && sending.text.contains("3/12") && sending.text.contains("255 MB"));
+    let sent = parse_fastboot_activity("Sending sparse 'super' 3/12 (262140 KB)    OKAY [  6.531s]", &mut chunk).unwrap();
+    let writing = parse_fastboot_activity("Writing 'super'", &mut chunk).unwrap();
+    let written = parse_fastboot_activity("Writing 'super'                                    OKAY [  2.100s]", &mut chunk).unwrap();
+    let fractions = [sending.fraction.unwrap(), sent.fraction.unwrap(), writing.fraction.unwrap(), written.fraction.unwrap()];
+    assert!((fractions[0] - 2.0 / 12.0).abs() < 1e-9);
+    assert!(fractions[0] < fractions[1] && fractions[1] <= fractions[2] && fractions[2] < fractions[3]);
+    assert!((fractions[3] - 3.0 / 12.0).abs() < 1e-9);
+
+    // 普通镜像只有一块
+    let mut chunk = None;
+    let boot = parse_fastboot_activity("Sending 'boot_a' (98304 KB)", &mut chunk).unwrap();
+    assert_eq!((boot.fraction, chunk), (Some(0.0), Some((1, 1))));
+    assert!(boot.text.contains("boot_a") && boot.text.contains("96 MB"));
+    assert_eq!(parse_fastboot_activity("Writing 'boot_a'    OKAY [  0.4s]", &mut chunk).unwrap().fraction, Some(1.0));
+
+    let waiting = parse_fastboot_activity("< waiting for any device >", &mut chunk).unwrap();
+    assert!(waiting.waiting && waiting.fraction.is_none());
+    assert!(parse_fastboot_activity("Erasing 'userdata'", &mut chunk).unwrap().text.contains("userdata"));
+    assert!(parse_fastboot_activity("Finished. Total time: 12.3s", &mut chunk).is_none());
+    assert!(parse_fastboot_activity("is-userspace: no", &mut chunk).is_none());
+}
+
+#[test]
+fn test_fastboot_mode_and_device_list_parsing() {
+    use wrion_flash_tool_lib::device::{mode_from_getvar, parse_fastboot_devices};
+    assert_eq!(mode_from_getvar(0, "is-userspace: yes\nFinished. Total time: 0.001s"), Some(true));
+    assert_eq!(mode_from_getvar(0, "is-userspace: no"), Some(false));
+    // 旧 bootloader 不认识这个变量：手机在线，按 bootloader 处理
+    assert_eq!(mode_from_getvar(1, "getvar:is-userspace FAILED (remote: 'GetVar Variable Not found')"), Some(false));
+    // 手机正在重启，传输层出错：还不能下结论
+    assert_eq!(mode_from_getvar(1, "getvar:is-userspace FAILED (Status read failed (Too many links))"), None);
+    assert_eq!(mode_from_getvar(-3, "< waiting for any device >"), None);
+
+    assert_eq!(parse_fastboot_devices("abc123\tfastboot\nxyz 789\n\ndef456    fastboot\n"), vec!["abc123", "def456"]);
+    assert!(parse_fastboot_devices("").is_empty());
+}
+
+#[test]
+fn test_wipe_detection_and_recovery_message() {
+    use wrion_flash_tool_lib::flash::{fastboot_wiped, recovery_wipe_message};
+    let ok = "Erasing 'userdata'                                 OKAY [  0.512s]\nErase successful, but not automatically formatting.";
+    assert!(fastboot_wiped(ok, "userdata"));
+    assert!(!fastboot_wiped(ok, "metadata"));
+    // fastboot -w 读不到分区类型时什么都不做，但仍然返回成功
+    assert!(!fastboot_wiped("wipe task partition not found: userdata\nFinished. Total time: 0.002s", "userdata"));
+    assert!(!fastboot_wiped("Erasing 'userdata'    FAILED (remote: 'Check device console.')", "userdata"));
+
+    // bootloader message：command 在 0，recovery 参数在 64，总长 2048
+    let msg = recovery_wipe_message();
+    assert_eq!(msg.len(), 2048);
+    assert_eq!(&msg[..14], b"boot-recovery\0");
+    assert!(msg[14..64].iter().all(|b| *b == 0));
+    assert_eq!(&msg[64..86], b"recovery\n--wipe_data\n\0");
+    assert!(msg[86..].iter().all(|b| *b == 0));
+}
+
+#[test]
+fn test_plain_path_detection() {
+    use std::path::Path;
+    use wrion_flash_tool_lib::platform_tools::{format_env, is_plain_path};
+    assert!(is_plain_path(Path::new(r"C:\ProgramData\WrionFlashTool\format-tools")));
+    assert!(is_plain_path(Path::new(r"C:\Program-Files(x86)\tools")));
+    assert!(!is_plain_path(Path::new(r"C:\Users\Zhang San\AppData\Local\WrionFlashTool")));
+    assert!(!is_plain_path(Path::new(r"C:\Users\张三\AppData\Local\Temp")));
+    assert!(!is_plain_path(Path::new("")));
+
+    // 路径本来就安全时不做任何替换
+    let fastboot = Path::new("/opt/tools/fastboot.exe");
+    if is_plain_path(&std::env::temp_dir()) {
+        assert_eq!(format_env(fastboot), (fastboot.to_path_buf(), None));
+    }
+}
+
+#[test]
+fn test_official_progress_weights_follow_file_size() {
+    use wrion_flash_tool_lib::official::{flatten, op_weights, parse_bat};
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("images")).unwrap();
+    std::fs::write(root.join("images/boot.img"), vec![0u8; 1024]).unwrap();
+    std::fs::write(root.join("images/super.img"), vec![0u8; 64 * 1024 * 1024]).unwrap();
+    let script = "fastboot %* getvar product 2>&1 | findstr /r /c:\"^product: *houji\" || exit /B 1\n\
+                  fastboot %* flash boot_ab %~dp0images/boot.img\n\
+                  fastboot %* flash super %~dp0images/super.img\n\
+                  fastboot %* reboot\n";
+    let ops = parse_bat(script, root).unwrap();
+    let weights = op_weights(&ops);
+    assert_eq!(weights.len(), flatten(&ops).len());
+    // super 一条命令的权重远大于其他命令之和
+    let super_weight = weights[2];
+    assert!(super_weight > weights[0] + weights[1] + weights[3]);
+    assert_eq!(weights[0], weights[3]);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_process_runner_streams_lines_and_stops_waiting() {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+    use wrion_flash_tool_lib::device::{run_process_with, RunOptions, NO_DEVICE_CODE, TIMEOUT_CODE};
+
+    // 输出按行实时回调，还没换行的片段也能拿到
+    let seen = RefCell::new(Vec::new());
+    let record = |line: &str| seen.borrow_mut().push(line.to_string());
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "echo one; printf 'Sending x' >&2; sleep 0.5; echo ' OKAY' >&2; exit 3"],
+        None,
+        RunOptions { on_output: Some(&record), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, 3);
+    assert_eq!(res.text, "one\nSending x OKAY");
+    let seen = seen.into_inner();
+    assert!(seen.contains(&"one".to_string()));
+    assert!(seen.contains(&"Sending x".to_string()), "{seen:?}");
+    assert!(seen.contains(&"Sending x OKAY".to_string()), "{seen:?}");
+
+    // fastboot 找不到手机时会一直等：到时间就结束它，而不是卡死
+    let start = Instant::now();
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "echo '< waiting for any device >' >&2; sleep 30"],
+        None,
+        RunOptions { device_wait: Some(Duration::from_millis(300)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, NO_DEVICE_CODE);
+    assert!(start.elapsed() < Duration::from_secs(10));
+
+    // 手机出现后继续输出，就不再算等待
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "echo '< waiting for any device >' >&2; echo 'Sending boot' >&2; sleep 1; echo done"],
+        None,
+        RunOptions { device_wait: Some(Duration::from_millis(300)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, 0);
+
+    let start = Instant::now();
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "sleep 30"],
+        None,
+        RunOptions { timeout: Some(Duration::from_millis(400)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, TIMEOUT_CODE);
+    assert!(start.elapsed() < Duration::from_secs(10));
 }

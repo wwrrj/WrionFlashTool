@@ -373,6 +373,21 @@ fn stage_of(op: &ScriptOp) -> u32 {
 
 const STAGE_TITLES: [&str; 6] = ["安全预检", "写入固件", "写入启动链", "写入系统分区", "处理用户数据", "完成并重启"];
 
+/// 每条命令固定计入的耗时权重，相当于传输这么多字节（握手、擦除等与文件大小无关的开销）。
+const OP_BASE_WEIGHT: u64 = 24 * 1024 * 1024;
+
+/// 按执行顺序（与 [`flatten`] 一致）给出每个操作的进度权重：写入按文件大小计。
+/// 这样进度条反映的是实际耗时，而不是命令条数——super 一条命令就占了大半时间。
+pub fn op_weights(ops: &[ScriptOp]) -> Vec<u64> {
+    flatten(ops)
+        .into_iter()
+        .map(|op| match op {
+            ScriptOp::Flash { file, .. } => OP_BASE_WEIGHT + std::fs::metadata(file).map_or(0, |m| m.len()),
+            _ => OP_BASE_WEIGHT,
+        })
+        .collect()
+}
+
 struct Runner<'a> {
     profile: &'a FlashProfile,
     session: &'a DeviceSession,
@@ -380,6 +395,8 @@ struct Runner<'a> {
     reboot: bool,
     index: usize,
     total: usize,
+    /// 各操作的进度权重，下标与 index - 1 对应
+    weights: Vec<u64>,
     stage: u32,
     rebooted: bool,
 }
@@ -400,8 +417,16 @@ impl Runner<'_> {
         self.index += 1;
         self.emit_stage(stage_of(op));
         self.session.logger.write(&format!("[{}/{}] {}", self.index, self.total, label));
+
+        // 整体进度留出首尾各 1%：这条命令从 base 开始，占 span
+        let total: u64 = self.weights.iter().sum::<u64>().max(1);
+        let before: u64 = self.weights.iter().take(self.index - 1).sum();
+        let own = self.weights.get(self.index - 1).copied().unwrap_or(0);
+        let base = 1.0 + 98.0 * before as f64 / total as f64;
+        let span = 98.0 * own as f64 / total as f64;
+        self.session.set_scope(base, span);
         if let Some(h) = self.app {
-            let _ = h.emit("flash_step", serde_json::json!({ "index": self.index, "total": self.total, "label": label }));
+            let _ = h.emit("flash_step", serde_json::json!({ "index": self.index, "total": self.total, "label": label, "percent": base }));
         }
     }
 
@@ -490,8 +515,19 @@ pub fn run_official(
     }
     session.logger.write(&format!("按官方脚本 {} 刷入，共 {} 个操作", script, flatten(&ops).len()));
 
-    let mut runner = Runner { profile, session: &session, app, reboot, index: 0, total: flatten(&ops).len(), stage: 0, rebooted: false };
+    let mut runner = Runner {
+        profile,
+        session: &session,
+        app,
+        reboot,
+        index: 0,
+        total: flatten(&ops).len(),
+        weights: op_weights(&ops),
+        stage: 0,
+        rebooted: false,
+    };
     runner.run(&ops)?;
+    session.clear_scope();
     runner.emit_stage(6);
     let rebooted = runner.rebooted;
     session.logger.write("官方脚本执行完成");

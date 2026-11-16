@@ -91,9 +91,23 @@ pub fn free_space(path: &Path) -> Option<u64> {
     (ok != 0).then_some(avail)
 }
 
+/// 目标路径所在磁盘的可用字节数（用系统自带的 df 查询）；路径尚不存在时取最近的已存在上级目录。
 #[cfg(not(windows))]
-pub fn free_space(_path: &Path) -> Option<u64> {
-    None
+pub fn free_space(path: &Path) -> Option<u64> {
+    let mut p = path;
+    while !p.exists() {
+        p = p.parent()?;
+    }
+    let out = std::process::Command::new("df").arg("-Pk").arg(p).output().ok()?;
+    parse_df_available(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// 解析 `df -Pk` 的输出，返回第一块磁盘的可用字节数。
+pub fn parse_df_available(text: &str) -> Option<u64> {
+    // Filesystem 1024-blocks Used Available Capacity Mounted on
+    let line = text.lines().nth(1)?;
+    let kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    kb.checked_mul(1024)
 }
 
 fn normalize(name: &str) -> String {
