@@ -404,3 +404,28 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .problem-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .problem-foot .tips { flex: 1; max-width: none; }
 .problem-foot .error-text { margin-top: 8px; }
+
+/* ============ 扩容备份强制保存弹窗 ============ */
+
+.guard-alarm { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: var(--r-md); color: #fff; background: var(--danger); box-shadow: 0 0 0 4px rgb(220 38 38 / 14%); animation: guard-pulse 1.6s ease-in-out 3; }
+.guard-alarm > svg { flex: none; margin-top: 1px; }
+.guard-alarm strong { display: block; font-size: 15px; line-height: 1.45; }
+.guard-alarm p { margin: 5px 0 0; font-size: 13px; line-height: 1.6; opacity: .95; }
+@keyframes guard-pulse { 50% { box-shadow: 0 0 0 9px rgb(220 38 38 / 6%); } }
+.guard-file { display: grid; gap: 10px; padding: 4px 14px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-soft); }
+.guard-file .kv > div { grid-template-columns: 84px minmax(0, 1fr); }
+.guard-path { font-size: 12px; font-weight: 500; overflow-wrap: anywhere; user-select: text; }
+.result-card .guard-path { display: block; color: var(--ink); }
+.result-card .guard-path.ok { color: var(--success); }
+.guard-step { display: grid; gap: 9px; padding: 14px; border: 2px solid var(--danger); border-radius: var(--r-md); background: var(--danger-soft); }
+.guard-step.done { border-color: var(--success-line); background: var(--success-soft); }
+.guard-step p { margin: 0; font-size: 13px; }
+.guard-step-head { display: flex; align-items: center; gap: 9px; color: var(--ink); font-size: 14px; }
+.guard-num { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 99px; color: #fff; background: var(--danger); font-size: 13px; font-weight: 700; }
+.guard-step.done .guard-num { background: var(--success); }
+.guard-copy { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
+.guard-copy .mono { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--ink); user-select: text; }
+.guard-agree { align-items: flex-start; line-height: 1.6; }
+.guard-agree input { margin-top: 3px; }
+.guard-hint { margin-right: auto; align-self: center; color: var(--danger); font-size: 12.5px; font-weight: 600; }
+.guard-file .inline-actions, .guard-step .inline-actions { flex-wrap: wrap; gap: 8px; }

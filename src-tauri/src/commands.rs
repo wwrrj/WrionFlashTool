@@ -573,6 +573,50 @@ pub async fn clean_work_dir_cmd(
     }
 }
 
+/// 把扩容生成的 GPT 备份另存到用户选择的文件夹，返回副本路径。
+#[command]
+pub async fn save_backup_copy_cmd(backup_path: String, dest_dir: String) -> Result<String, String> {
+    let profile = get_active_profile(None, None)?;
+    let exp_cfg = expansion_of(&profile)?.clone();
+    tokio::task::spawn_blocking(move || {
+        backup::save_backup_copy(
+            Path::new(&backup_path),
+            Path::new(&dest_dir),
+            &[profile.rom_root.as_path(), exp_cfg.backup_dir.as_path()],
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(|p| p.display().to_string())
+    .map_err(|e| format!("{:#}", e))
+}
+
+/// 在资源管理器中打开文件所在目录并选中该文件。
+#[command]
+pub async fn reveal_path_cmd(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err(format!("找不到文件：{}", path));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = p.parent().unwrap_or(p);
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[command]
 pub async fn open_folder_cmd(path: String) -> Result<(), String> {
     let p = Path::new(&path);

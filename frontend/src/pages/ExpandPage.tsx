@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft, ArrowRight, CheckCircle2, FileArchive, Folder, FolderOpen, HardDrive, RotateCcw, TriangleAlert,
 } from 'lucide-react';
+import { BackupGuardModal } from '../components/BackupGuardModal';
 import { PageFrame } from '../components/PageFrame';
 import { ToolProgress } from '../components/ToolProgress';
 import { useExpandProgress } from '../hooks/useExpandProgress';
 import { api, pickFile, pickFolder } from '../lib/api';
-import { baseName, errorMessage, GIB } from '../lib/format';
+import { errorMessage, GIB } from '../lib/format';
 import type { BackupInfo, ExpandPlan, ExpansionConfig } from '../types';
 
 interface ExpandPageProps {
@@ -39,6 +40,9 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   const [selected, setSelected] = useState<BackupInfo | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [result, setResult] = useState('');
+  /** 扩容备份已另存的副本；为空时强制弹窗，不能继续。 */
+  const [copies, setCopies] = useState<string[]>([]);
+  const [backupAcked, setBackupAcked] = useState(false);
   const { progress, reset: resetProgress } = useExpandProgress();
 
   const busy = stage === 'reading' || stage === 'running';
@@ -89,6 +93,8 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
     const backupPath = await api.applyExpand(word);
     onLog(`[扩容成功] GPT 备份：${backupPath}`);
     setResult(backupPath);
+    setCopies([]);
+    setBackupAcked(false);
     setStage('done');
   });
 
@@ -116,7 +122,6 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
     }
   };
 
-  const openBackupFolder = () => void api.openFolder(config.backup_dir).catch((e) => setError(errorMessage(e)));
 
   const tabs = (
     <div className="segmented wide">
@@ -136,21 +141,28 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
 
   // ---------- 完成 ----------
   if (stage === 'done') {
+    // 已经是目标大小时不会改分区，也不会生成新备份（返回的是备份目录）
+    const hasBackup = /\.zip$/i.test(result);
+    const mustSave = hasBackup && !backupAcked;
     return tab === 'expand' ? (
       <PageFrame
         title="扩容完成"
-        description="Super 分区已经扩大，手机数据已清空。"
-        secondary={<button className="btn" onClick={openBackupFolder}><FolderOpen size={15} /> 打开备份文件夹</button>}
-        primary={<button className="btn primary large" onClick={() => onExit(true)}>继续刷机 <ArrowRight size={17} /></button>}
+        description={hasBackup ? 'Super 分区已经扩大，手机数据已清空。' : 'Super 已经是目标大小，没有修改分区。'}
+        secondary={hasBackup && <button className="btn" onClick={() => void api.revealPath(result).catch((e) => setError(errorMessage(e)))}><FolderOpen size={15} /> 打开备份所在位置</button>}
+        primary={<button className="btn primary large" disabled={mustSave} onClick={() => onExit(true)}>继续刷机 <ArrowRight size={17} /></button>}
       >
-        <section className="card result-card">
-          <CheckCircle2 size={30} className="ok" />
-          <div>
-            <strong>扩容前的分区表已备份为压缩包</strong>
-            <p className="muted"><b>请把它复制到电脑的其他位置保存好</b>，以后恢复官方分区表时需要用到。</p>
-            <code className="path-chip" title={result}>{baseName(result)}</code>
-          </div>
-        </section>
+        {mustSave && <BackupGuardModal backupPath={result} copies={copies} onCopied={(c) => setCopies((prev) => [...prev.filter((p) => p !== c), c])} onDone={() => setBackupAcked(true)} />}
+        {hasBackup && (
+          <section className="card result-card">
+            <CheckCircle2 size={30} className="ok" />
+            <div>
+              <strong>扩容前的分区表备份（永远不要删除）</strong>
+              <code className="mono guard-path">{result}</code>
+              {copies.map((c) => <code key={c} className="mono guard-path ok">已另存：{c}</code>)}
+            </div>
+          </section>
+        )}
+        {errorBox}
         <div className="callout info">点击“继续刷机”后会回到连接手机，重新检查容量。刷入方式已自动设为“完整线刷”。</div>
       </PageFrame>
     ) : (

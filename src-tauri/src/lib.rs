@@ -48,6 +48,8 @@ pub fn run() {
             commands::restore_backup_cmd,
             commands::clean_work_dir_cmd,
             commands::open_folder_cmd,
+            commands::save_backup_copy_cmd,
+            commands::reveal_path_cmd,
             commands::check_update_cmd,
             commands::open_download_cmd,
         ])

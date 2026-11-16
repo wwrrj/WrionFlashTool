@@ -523,14 +523,14 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
     let enable_root_menu = opt_bool("enable_root_menu", true)?;
     let post_flash_id = opt_bool("post_flash_id", true)?;
 
-    // Parse expansion：内置默认机型即使没写 [expansion]（或写了 enabled = false）也启用
+    // Parse expansion：扩容始终可用，无需在包里启用。只要手机 super 小于
+    // [requirements].minimum_super_bytes，就可以扩容到该目标大小；
+    // [expansion] 段仅用于覆盖默认参数（分区号、磁盘、目标大小等），enabled 字段已忽略。
     let builtin_target = builtin_expansion_target(&codenames);
     let empty_tbl = toml::value::Table::new();
     let expansion_cfg = {
         let exp_tbl = expansion.unwrap_or(&empty_tbl);
-        let enabled = builtin_target.is_some()
-            || (expansion.is_some() && exp_tbl.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true));
-        if enabled {
+        {
             let exp_codes = if let Some(c_arr) = exp_tbl.get("codenames").and_then(|v| v.as_array()) {
                 let mut list = Vec::new();
                 for c in c_arr {
@@ -543,9 +543,12 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
             };
 
             let target = exp_tbl.get("target_bytes").and_then(|v| v.as_integer())
-                .unwrap_or_else(|| builtin_target.map_or(min_super, |t| t as i64));
+                .unwrap_or_else(|| builtin_target.map_or(min_super, |t| (t as i64).max(min_super)));
             if target <= 0 {
                 bail!("[expansion].target_bytes 必须为正整数");
+            }
+            if target < min_super {
+                bail!("[expansion].target_bytes 不能小于 [requirements].minimum_super_bytes");
             }
 
             let disk = validate_device_path(
@@ -603,8 +606,6 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
                 confirm_word,
                 restore_confirm_word,
             })
-        } else {
-            None
         }
     };
 
