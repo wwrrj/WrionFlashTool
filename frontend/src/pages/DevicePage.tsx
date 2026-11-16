@@ -19,7 +19,7 @@ interface DevicePageProps {
 export function DevicePage({ devices, profile, checking, checkError, onBack, onCheck }: DevicePageProps) {
   const { devices: list, current, scanning, scanError } = devices;
   const driver = useUsbDriver(list.length === 0 && !checking);
-  const missingDriver = (driver.status?.missing_devices.length ?? 0) > 0;
+  const missingDriver = driver.needed && (driver.status?.missing_devices.length ?? 0) > 0;
   const installDriver = () => void driver.install().then(() => devices.scan());
   const matches = (product?: string | null) => !product || profile.codenames.includes(product);
   const mismatch = current ? !matches(current.product) : false;
@@ -76,7 +76,7 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
               <li>小米手机进入 Fastboot：关机后，同时按住 <b>音量下 + 电源键</b>，看到 FASTBOOT 画面后松手</li>
               <li>换一根数据线或换一个 USB 口；不要使用 USB 扩展坞</li>
             </ul>
-            <div className="driver-row">
+            {driver.needed && <div className="driver-row">
               <ShieldCheck size={16} />
               <span>
                 <strong>Android USB 驱动</strong>
@@ -85,7 +85,7 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
               <button className="btn small" onClick={installDriver} disabled={driver.installing}>
                 {driver.installing ? <Loader2 size={13} className="spin" /> : null}{driver.status?.installed ? '重新安装' : '安装驱动'}
               </button>
-            </div>
+            </div>}
           </details>
           {scanError && <small className="bad">{scanError}</small>}
         </section>

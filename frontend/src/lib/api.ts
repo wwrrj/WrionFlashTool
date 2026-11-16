@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { FLASH_STAGES } from '../wizard';
+import { isMac } from './platform';
 import type {
   BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, FlashOutcome, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
   FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome,
@@ -66,6 +67,8 @@ export function onPreview<T>(name: string, handler: (payload: T) => void) {
   window.addEventListener(`preview:${name}`, listener);
   return () => window.removeEventListener(`preview:${name}`, listener);
 }
+
+const previewQuery = (name: string) => new URLSearchParams(window.location.search).get(name);
 
 /** 浏览器预览：模拟刷入的阶段、分区转换进度和日志。 */
 async function simulateFlash(preserveData: boolean, reboot: boolean) {
@@ -196,9 +199,10 @@ export const api = {
   },
   usbDriverStatus: async (): Promise<UsbDriverStatus> => {
     if (isTauri()) return invoke('usb_driver_status_cmd');
-    // 预览时地址栏带 ?driver=missing 可模拟缺少驱动
-    const missing = new URLSearchParams(window.location.search).get('driver') === 'missing';
-    return { installed: !missing, missing_devices: missing ? ['Android'] : [] };
+    // 预览时地址栏带 ?driver=missing 可模拟手机插着但缺少驱动，?driver=absent 模拟还没装过驱动
+    if (isMac) return { needed: false, installed: true, missing_devices: [] };
+    const mode = previewQuery('driver');
+    return { needed: true, installed: mode !== 'missing' && mode !== 'absent', missing_devices: mode === 'missing' ? ['Android'] : [] };
   },
   installUsbDriver: async (): Promise<UsbDriverInstallResult> => {
     if (isTauri()) return invoke('install_usb_driver_cmd');

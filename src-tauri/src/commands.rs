@@ -351,7 +351,7 @@ pub async fn run_root_tool_cmd(
         None => {
             let tools = crate::platform_tools::tools_dir().map_err(|e| format!("{:#}", e))?;
             let (work, logs) = rootpatch::standalone_dirs();
-            (work, logs, tools.join("fastboot.exe"), tools.join("adb.exe"))
+            (work, logs, tools.join(crate::platform_tools::exe("fastboot")), tools.join(crate::platform_tools::exe("adb")))
         }
     };
     let mut logger = Logger::new(Some(app));
@@ -606,7 +606,14 @@ pub async fn reveal_path_cmd(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let dir = p.parent().unwrap_or(p);
         std::process::Command::new("xdg-open")
@@ -630,7 +637,14 @@ pub async fn open_folder_cmd(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
             .arg(&path)

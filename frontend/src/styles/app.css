@@ -429,3 +429,5 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .guard-agree input { margin-top: 3px; }
 .guard-hint { margin-right: auto; align-self: center; color: var(--danger); font-size: 12.5px; font-weight: 600; }
 .guard-file .inline-actions, .guard-step .inline-actions { flex-wrap: wrap; gap: 8px; }
+/* macOS：系统红绿灯按钮悬浮在左上角，标题栏左侧让出位置 */
+.titlebar.mac { padding-left: 84px; padding-right: 14px; }

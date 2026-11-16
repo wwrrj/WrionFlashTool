@@ -463,6 +463,7 @@ fn test_official_package_loads_as_profile() {
     assert!(format!("{:#}", load_official(root).unwrap_err()).contains("super.img"));
 }
 
+#[cfg(windows)]
 #[test]
 fn test_embedded_platform_tools_are_complete() {
     let dir = wrion_flash_tool_lib::platform_tools::tools_dir().unwrap();
@@ -470,6 +471,59 @@ fn test_embedded_platform_tools_are_complete() {
     for name in ["fastboot.exe", "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "make_f2fs.exe", "mke2fs.exe", "mke2fs.conf"] {
         assert!(dir.join(name).is_file(), "缺少 {name}：{dir:?}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_embedded_platform_tools_are_complete() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = wrion_flash_tool_lib::platform_tools::tools_dir().unwrap();
+    // 释放到 ~/Library/Caches，不含空格
+    assert!(dir.to_string_lossy().contains("Library/Caches/WrionFlashTool"), "{dir:?}");
+    // make_f2fs 通过 @loader_path/lib64 加载 libc++.dylib
+    for name in ["fastboot", "adb", "make_f2fs", "mke2fs", "mke2fs.conf", "lib64/libc++.dylib"] {
+        assert!(dir.join(name).is_file(), "缺少 {name}：{dir:?}");
+    }
+    for name in ["fastboot", "adb", "make_f2fs", "mke2fs"] {
+        let mode = std::fs::metadata(dir.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o755, 0o755, "{name} 没有执行权限");
+    }
+    // 释放出来的程序能直接运行（签名完好、依赖齐全）
+    for (name, args) in [("fastboot", &["--version"][..]), ("adb", &["version"][..]), ("make_f2fs", &["-h"][..])] {
+        let out = std::process::Command::new(dir.join(name)).args(args).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!text.contains("Library not loaded") && !text.is_empty(), "{name} 无法运行：{text}");
+    }
+    let fastboot = std::process::Command::new(dir.join("fastboot")).arg("--version").output().unwrap();
+    assert!(fastboot.status.success() && String::from_utf8_lossy(&fastboot.stdout).contains("fastboot version"));
+}
+
+#[test]
+fn test_platform_dirs_and_driver_status() {
+    use wrion_flash_tool_lib::platform_tools::{app_data_dir, exe};
+    assert!(app_data_dir().ends_with("WrionFlashTool"));
+    let status = wrion_flash_tool_lib::usb_driver::status();
+    if cfg!(windows) {
+        assert_eq!(exe("adb"), "adb.exe");
+        assert!(status.needed);
+    } else {
+        assert_eq!(exe("adb"), "adb");
+        // macOS / Linux 不需要驱动：界面不应提示安装
+        assert!(!status.needed && status.installed && status.missing_devices.is_empty());
+        assert!(wrion_flash_tool_lib::usb_driver::extract().is_err());
+    }
+    if cfg!(target_os = "macos") {
+        assert!(app_data_dir().to_string_lossy().contains("Library/Application Support"));
+    }
+}
+
+#[test]
+fn test_df_output_parsing() {
+    use wrion_flash_tool_lib::rompkg::parse_df_available;
+    let text = "Filesystem     1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5    971350180 612345678 312345678    67%    /System/Volumes/Data\n";
+    assert_eq!(parse_df_available(text), Some(312345678 * 1024));
+    assert_eq!(parse_df_available(""), None);
+    assert_eq!(parse_df_available("Filesystem 1024-blocks Used Available\n"), None);
 }
 
 #[test]

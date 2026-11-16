@@ -204,6 +204,8 @@ export interface FlashStepEvent {
 }
 
 export interface UsbDriverStatus {
+  /** 这个系统需要单独安装驱动（只有 Windows 需要）；为 false 时不显示任何驱动相关内容 */
+  needed: boolean;
   /** 系统里已有内置的 Android USB 驱动 */
   installed: boolean;
   /** 已连接但缺少驱动的 Android 接口 */
