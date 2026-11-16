@@ -81,10 +81,13 @@ fn test_config_builtin_expansion_and_id_defaults() {
     std::fs::write(&profile_p, content).unwrap();
     assert!(load_profile(root, &profile_p).unwrap().expansion.is_some());
 
-    // 非内置机型没有 [expansion] 时不启用
+    // 非内置机型没有 [expansion] 时同样启用，目标为 minimum_super_bytes
     let content = TEST_PROFILE.replace("codenames = [\"shennong\"]", "codenames = [\"aurora\"]");
     std::fs::write(&profile_p, content).unwrap();
-    assert!(load_profile(root, &profile_p).unwrap().expansion.is_none());
+    let p = load_profile(root, &profile_p).unwrap();
+    let exp = p.expansion.expect("未配置 [expansion] 也应可扩容");
+    assert_eq!(exp.target_bytes, p.minimum_super_bytes);
+    assert_eq!(exp.codenames, vec!["aurora"]);
 }
 
 #[test]
