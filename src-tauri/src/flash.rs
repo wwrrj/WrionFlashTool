@@ -410,8 +410,12 @@ pub fn restore_dat_to_raw(
     let part_name = name.to_string();
     let handle_clone = app_handle.cloned();
 
-    let out_size = sdat2img(&transfer, dat, raw, 4096, move |done, total| {
+    let out_size = sdat2img(&transfer, dat, raw, 4096, |done, total| {
         let pct = if total > 0 { (done * 100) / total } else { 0 };
+        session.activity(
+            &format!("正在还原 {} 镜像（{}%）", part_name, pct),
+            Some(done as f64 / total.max(1) as f64),
+        );
         if let Some(ref h) = handle_clone {
             let _ = h.emit(
                 "partition_progress",
@@ -469,6 +473,7 @@ pub fn convert_dat_to_sparse(
             name, attempt
         ));
         let started = Instant::now();
+        session.activity(&format!("正在压缩 {} 镜像，大分区需要一两分钟…", name), None);
         if profile.uses_external_img2simg() {
             let raw_str = raw.display().to_string();
             let sparse_str = sparse.display().to_string();
@@ -482,7 +487,10 @@ pub fn convert_dat_to_sparse(
             }
         } else {
             // 刷机包里的 img2simg 是 Windows 程序：其他系统用内置的转换
-            raw_to_sparse(&raw, sparse, |_, _| {})
+            raw_to_sparse(&raw, sparse, |done, total| {
+                let pct = if total > 0 { done * 100 / total } else { 0 };
+                session.activity(&format!("正在压缩 {} 镜像（{}%）", name, pct), None);
+            })
             .with_context(|| format!("转换 {} 为 sparse 失败", name))?;
         }
 
@@ -686,9 +694,7 @@ pub fn wipe_or_init_super(
         session
             .logger
             .write("  │  未检测到 fastbootd，尝试重新进入…");
-        let _ = session.run_fastboot(&["reboot", "fastboot"], Some("reboot fastboot"), true);
-        std::thread::sleep(Duration::from_secs(3));
-        session.wait_for_mode(true, 90)?;
+        session.enter_fastbootd()?;
     }
 
     let _ = session.run_fastboot(
@@ -828,18 +834,30 @@ pub fn flash_dynamic_partition_image(
     );
 }
 
+/// 单个动态分区内部各步骤占的比例：还原 DAT、压缩成 sparse，其余为刷入。
+const CONVERT_SHARE: f64 = 0.30;
+const SPARSE_SHARE: f64 = 0.15;
+
+/// 刷入 super 和全部动态分区。`progress` 是这一阶段在整体进度里的 (起点, 终点) 百分比。
 pub fn flash_dynamic_partitions(
     profile: &FlashProfile,
     session: &mut DeviceSession,
     app_handle: Option<&AppHandle>,
+    progress: (f64, f64),
 ) -> Result<()> {
+    let (start, end) = progress;
+    let width = (end - start).max(0.0);
+    // 前 5% 留给空 super 和进入 fastbootd，其余按各分区大小分配
+    let parts_start = start + width * 0.05;
+    let parts_width = width * 0.95;
+
+    session.set_scope(start, width * 0.03);
+    session.activity("正在准备空 super 镜像…", Some(0.0));
     let empty_super = prepare_empty_super_flash_image(profile, session, app_handle)?;
     flash_empty_super_bootloader(session, &empty_super)?;
 
-    session.run_fastboot(&["reboot", "fastboot"], Some("进入 fastbootd"), false)?;
-    if !session.dry_run {
-        session.wait_for_mode(true, 90)?;
-    }
+    session.clear_scope();
+    session.enter_fastbootd()?;
 
     clear_profile_logical_partitions(profile, session);
 
@@ -847,6 +865,8 @@ pub fn flash_dynamic_partitions(
     std::fs::create_dir_all(&profile.work_dir)?;
 
     let total = profile.dynamic_partitions.len();
+    let total_bytes: u64 = profile.dynamic_partitions.iter().map(|p| p.dat_bytes.max(1)).sum();
+    let mut done_bytes = 0u64;
     for (i, part) in profile.dynamic_partitions.iter().enumerate() {
         let index = i + 1;
         let target = format!("{}{}", part.name, profile.slot_suffix);
@@ -857,6 +877,16 @@ pub fn flash_dynamic_partitions(
             index, total, part.name
         ));
 
+        let part_start = parts_start + parts_width * (done_bytes as f64 / total_bytes as f64);
+        let part_width = parts_width * (part.dat_bytes.max(1) as f64 / total_bytes as f64);
+        if let Some(h) = app_handle {
+            let _ = h.emit(
+                "flash_step",
+                serde_json::json!({ "index": index, "total": total, "label": format!("写入 {}", part.name), "percent": part_start }),
+            );
+        }
+
+        session.set_scope(part_start, part_width * CONVERT_SHARE);
         let flashed_size = convert_dat_to_sparse(
             profile,
             session,
@@ -867,9 +897,14 @@ pub fn flash_dynamic_partitions(
             app_handle,
         )?;
 
+        let flash_start = part_start + part_width * (CONVERT_SHARE + SPARSE_SHARE);
+        session.set_scope(flash_start, part_width * (1.0 - CONVERT_SHARE - SPARSE_SHARE));
+        session.activity(&format!("正在刷入 {}…", target), Some(0.0));
         flash_dynamic_partition_image(session, &target, &sparse, flashed_size)?;
         let _ = std::fs::remove_file(&sparse);
+        done_bytes += part.dat_bytes.max(1);
     }
+    session.clear_scope();
 
     let _ = std::fs::remove_dir_all(&profile.work_dir);
 
@@ -912,7 +947,21 @@ pub fn initialize_crc(profile: &FlashProfile, session: &DeviceSession) -> Result
     Ok(())
 }
 
-/// 执行完整刷入流程；返回手机是否已重启进系统。
+/// 各阶段在整体进度条上的起点（百分比）；最后一项是全部完成。
+/// 写入系统分区（super）耗时最长，占了大部分。
+const STAGE_PERCENT: [f64; 7] = [0.0, 2.0, 9.0, 13.0, 93.0, 98.0, 100.0];
+
+/// 依次执行一组镜像操作，进度均匀分布在 `[start, end]`。
+fn run_image_ops(profile: &FlashProfile, session: &DeviceSession, ops: &[ImageOp], start: f64, end: f64) -> Result<()> {
+    let step = (end - start) / ops.len().max(1) as f64;
+    for (i, op) in ops.iter().enumerate() {
+        session.set_scope(start + step * i as f64, step);
+        run_image_op(profile, session, op)?;
+    }
+    session.clear_scope();
+    Ok(())
+}
+
 pub fn execute_flash_pipeline(
     profile: &FlashProfile,
     mut session: DeviceSession,
@@ -926,7 +975,8 @@ pub fn execute_flash_pipeline(
                 serde_json::json!({
                     "stage": stage,
                     "total": 6,
-                    "title": title
+                    "title": title,
+                    "percent": STAGE_PERCENT[stage as usize - 1]
                 }),
             );
         }
@@ -991,15 +1041,11 @@ pub fn execute_flash_pipeline(
     for name in &profile.pre_erase {
         session.run_fastboot(&["erase", name], Some(&format!("擦除 {}", name)), true)?;
     }
-    for op in &profile.firmware {
-        run_image_op(profile, &session, op)?;
-    }
+    run_image_ops(profile, &session, &profile.firmware, STAGE_PERCENT[1], STAGE_PERCENT[2])?;
 
     // Stage 3: Boot Chain
     emit_stage(3, "补齐 fastbootd 启动链");
-    for op in &profile.boot_chain {
-        run_image_op(profile, &session, op)?;
-    }
+    run_image_ops(profile, &session, &profile.boot_chain, STAGE_PERCENT[2], STAGE_PERCENT[3])?;
     if let Some(ref slot) = profile.set_active_slot {
         session.run_fastboot(
             &["set_active", slot],
@@ -1011,7 +1057,7 @@ pub fn execute_flash_pipeline(
     // Stage 4: Super & Dynamic
     emit_stage(4, "super 与动态分区刷写");
     if !profile.dynamic_partitions.is_empty() {
-        flash_dynamic_partitions(profile, &mut session, app_handle)?;
+        flash_dynamic_partitions(profile, &mut session, app_handle, (STAGE_PERCENT[3], STAGE_PERCENT[4]))?;
     }
 
     // Stage 5: Final Data

@@ -115,7 +115,19 @@ export interface FlashStageEvent {
   stage: number;
   total: number;
   title: string;
+  /** 这个阶段开始时的整体进度（0–100）；官方包按命令计算进度，没有这个字段 */
+  percent?: number | null;
 }
+
+/** 后端实时上报的当前动作，例如 “正在发送 super（第 3/12 块，256 MB）”。 */
+export interface FlashActivityEvent {
+  text: string;
+  /** 整体进度（0–100）；这条动作不对应进度时为空 */
+  percent?: number | null;
+  /** 正在等待手机出现（重启、切换模式） */
+  waiting: boolean;
+}
+
 
 export interface PartitionProgressEvent {
   name: string;
@@ -196,11 +208,13 @@ export interface OfficialInfo {
   keep_data_script?: string | null;
 }
 
-/** 官方包逐条执行脚本时的进度。 */
+/** 逐条执行时的进度：官方包的每条脚本命令，或 FlashProfile 包的每个动态分区。 */
 export interface FlashStepEvent {
   index: number;
   total: number;
   label: string;
+  /** 这一步开始时的整体进度（0–100） */
+  percent?: number | null;
 }
 
 export interface UsbDriverStatus {

@@ -44,6 +44,8 @@ export function App() {
   const [extraLabel, setExtraLabel] = useState<string | null>(null);
   /** 刷入结束时手机是否真的重启了（用于完成页提示）。 */
   const [rebooted, setRebooted] = useState(false);
+  /** 本次刷入开始的时间，用于显示已用时。 */
+  const [startedAt, setStartedAt] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
@@ -146,6 +148,7 @@ export function App() {
     setError(null);
     setPreparing(true);
     setExtraLabel(null);
+    setStartedAt(Date.now());
     events.resetProgress();
     setStep('run');
     try {
@@ -285,7 +288,12 @@ export function App() {
         <PlanPage profile={profile} options={options} onChange={patchOptions} onBack={() => setStep('device')} onNext={() => setStep('review')} onOpenExpand={openExpand} />
       )}
       {step === 'review' && profile && <ReviewPage profile={profile} device={device} options={options} onBack={() => setStep('plan')} onStart={() => void start()} />}
-      {step === 'run' && <RunPage preparing={preparing} extraLabel={extraLabel} stage={events.stage} partition={events.partition} step={events.step} logs={events.logs} onShowLogs={showLogs} />}
+      {step === 'run' && (
+        <RunPage
+          preparing={preparing} extraLabel={extraLabel} stage={events.stage} step={events.step} percent={events.percent}
+          activity={events.activity} startedAt={startedAt} logs={events.logs} onShowLogs={showLogs}
+        />
+      )}
       {step === 'done' && <DonePage rebootWanted={options.reboot} rebooted={rebooted} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder} />}
       {step === 'expand' && profile?.expansion && (
         <ExpandPage config={profile.expansion} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={exitExpand} />

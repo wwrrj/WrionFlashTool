@@ -12,20 +12,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 pub fn ensure_fastbootd(session: &DeviceSession) -> Result<()> {
-    if let Ok(Some(us)) = session.getvar("is-userspace", true) {
-        if us.to_lowercase() == "yes" {
-            session.logger.write("  已在 fastbootd。");
-            return Ok(());
-        }
-    }
-
-    session.logger.write("  进入 fastbootd…");
-    let _ = session.run_fastboot(&["reboot", "fastboot"], Some("reboot fastboot"), true);
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    session.wait_for_any_fastboot(90)?;
-    session.wait_for_mode(true, 90)?;
-    session.logger.write("已成功进入 fastbootd 模式");
-    Ok(())
+    session.enter_fastbootd()
 }
 
 pub fn discover_id_candidates(rom_root: &Path) -> Vec<PathBuf> {

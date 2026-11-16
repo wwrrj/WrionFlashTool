@@ -156,13 +156,10 @@ pub async fn get_profile(
 }
 
 #[command]
-pub async fn scan_devices(
-    app: AppHandle,
-    rom_root: Option<String>,
-) -> Result<Vec<DeviceSummary>, String> {
+pub async fn scan_devices(rom_root: Option<String>) -> Result<Vec<DeviceSummary>, String> {
     let profile = get_active_profile(rom_root.as_deref(), None)?;
-    let logger = Logger::new(Some(app));
-    let session = DeviceSession::new(profile.fastboot(), profile.adb(), logger, false);
+    // 界面每隔几秒自动扫描一次：不写日志，免得把有用的日志冲掉
+    let session = DeviceSession::new(profile.fastboot(), profile.adb(), Logger::new(None), false);
 
     let mut list = Vec::new();
     if let Ok(serials) = session.list_fastboot_serials() {
@@ -288,7 +285,7 @@ pub async fn run_flash_cmd(
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("{:#}", e))?;
 
     Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted })
 }
@@ -411,7 +408,7 @@ pub async fn run_id_flash_cmd(
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("{:#}", e))?;
 
     Ok(FlashOutcome { log_path: log_path.display().to_string(), rebooted })
 }

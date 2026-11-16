@@ -621,3 +621,129 @@ fn test_update_version_compare() {
     assert!(evaluate(manifest("2.1.0", "", "http://example.com"), "2.0.0").is_err());
     assert!(evaluate(manifest("latest", "", url), "2.0.0").is_err());
 }
+
+#[test]
+fn test_fastboot_activity_parsing() {
+    use wrion_flash_tool_lib::device::parse_fastboot_activity;
+    let mut chunk = None;
+
+    // sparse 分块：发送中、发送完成、写入中、写入完成，进度依次前进
+    let sending = parse_fastboot_activity("Sending sparse 'super' 3/12 (262140 KB)", &mut chunk).unwrap();
+    assert_eq!(chunk, Some((3, 12)));
+    assert!(sending.text.contains("super") && sending.text.contains("3/12") && sending.text.contains("255 MB"));
+    let sent = parse_fastboot_activity("Sending sparse 'super' 3/12 (262140 KB)    OKAY [  6.531s]", &mut chunk).unwrap();
+    let writing = parse_fastboot_activity("Writing 'super'", &mut chunk).unwrap();
+    let written = parse_fastboot_activity("Writing 'super'                                    OKAY [  2.100s]", &mut chunk).unwrap();
+    let fractions = [sending.fraction.unwrap(), sent.fraction.unwrap(), writing.fraction.unwrap(), written.fraction.unwrap()];
+    assert!((fractions[0] - 2.0 / 12.0).abs() < 1e-9);
+    assert!(fractions[0] < fractions[1] && fractions[1] <= fractions[2] && fractions[2] < fractions[3]);
+    assert!((fractions[3] - 3.0 / 12.0).abs() < 1e-9);
+
+    // 普通镜像只有一块
+    let mut chunk = None;
+    let boot = parse_fastboot_activity("Sending 'boot_a' (98304 KB)", &mut chunk).unwrap();
+    assert_eq!((boot.fraction, chunk), (Some(0.0), Some((1, 1))));
+    assert!(boot.text.contains("boot_a") && boot.text.contains("96 MB"));
+    assert_eq!(parse_fastboot_activity("Writing 'boot_a'    OKAY [  0.4s]", &mut chunk).unwrap().fraction, Some(1.0));
+
+    let waiting = parse_fastboot_activity("< waiting for any device >", &mut chunk).unwrap();
+    assert!(waiting.waiting && waiting.fraction.is_none());
+    assert!(parse_fastboot_activity("Erasing 'userdata'", &mut chunk).unwrap().text.contains("userdata"));
+    assert!(parse_fastboot_activity("Finished. Total time: 12.3s", &mut chunk).is_none());
+    assert!(parse_fastboot_activity("is-userspace: no", &mut chunk).is_none());
+}
+
+#[test]
+fn test_fastboot_mode_and_device_list_parsing() {
+    use wrion_flash_tool_lib::device::{mode_from_getvar, parse_fastboot_devices};
+    assert_eq!(mode_from_getvar(0, "is-userspace: yes\nFinished. Total time: 0.001s"), Some(true));
+    assert_eq!(mode_from_getvar(0, "is-userspace: no"), Some(false));
+    // 旧 bootloader 不认识这个变量：手机在线，按 bootloader 处理
+    assert_eq!(mode_from_getvar(1, "getvar:is-userspace FAILED (remote: 'GetVar Variable Not found')"), Some(false));
+    // 手机正在重启，传输层出错：还不能下结论
+    assert_eq!(mode_from_getvar(1, "getvar:is-userspace FAILED (Status read failed (Too many links))"), None);
+    assert_eq!(mode_from_getvar(-3, "< waiting for any device >"), None);
+
+    assert_eq!(parse_fastboot_devices("abc123\tfastboot\nxyz 789\n\ndef456    fastboot\n"), vec!["abc123", "def456"]);
+    assert!(parse_fastboot_devices("").is_empty());
+}
+
+#[test]
+fn test_official_progress_weights_follow_file_size() {
+    use wrion_flash_tool_lib::official::{flatten, op_weights, parse_bat};
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("images")).unwrap();
+    std::fs::write(root.join("images/boot.img"), vec![0u8; 1024]).unwrap();
+    std::fs::write(root.join("images/super.img"), vec![0u8; 64 * 1024 * 1024]).unwrap();
+    let script = "fastboot %* getvar product 2>&1 | findstr /r /c:\"^product: *houji\" || exit /B 1\n\
+                  fastboot %* flash boot_ab %~dp0images/boot.img\n\
+                  fastboot %* flash super %~dp0images/super.img\n\
+                  fastboot %* reboot\n";
+    let ops = parse_bat(script, root).unwrap();
+    let weights = op_weights(&ops);
+    assert_eq!(weights.len(), flatten(&ops).len());
+    // super 一条命令的权重远大于其他命令之和
+    let super_weight = weights[2];
+    assert!(super_weight > weights[0] + weights[1] + weights[3]);
+    assert_eq!(weights[0], weights[3]);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_process_runner_streams_lines_and_stops_waiting() {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+    use wrion_flash_tool_lib::device::{run_process_with, RunOptions, NO_DEVICE_CODE, TIMEOUT_CODE};
+
+    // 输出按行实时回调，还没换行的片段也能拿到
+    let seen = RefCell::new(Vec::new());
+    let record = |line: &str| seen.borrow_mut().push(line.to_string());
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "echo one; printf 'Sending x' >&2; sleep 0.5; echo ' OKAY' >&2; exit 3"],
+        None,
+        RunOptions { on_output: Some(&record), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, 3);
+    assert_eq!(res.text, "one\nSending x OKAY");
+    let seen = seen.into_inner();
+    assert!(seen.contains(&"one".to_string()));
+    assert!(seen.contains(&"Sending x".to_string()), "{seen:?}");
+    assert!(seen.contains(&"Sending x OKAY".to_string()), "{seen:?}");
+
+    // fastboot 找不到手机时会一直等：到时间就结束它，而不是卡死
+    let start = Instant::now();
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "echo '< waiting for any device >' >&2; sleep 30"],
+        None,
+        RunOptions { device_wait: Some(Duration::from_millis(300)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, NO_DEVICE_CODE);
+    assert!(start.elapsed() < Duration::from_secs(10));
+
+    // 手机出现后继续输出，就不再算等待
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "echo '< waiting for any device >' >&2; echo 'Sending boot' >&2; sleep 1; echo done"],
+        None,
+        RunOptions { device_wait: Some(Duration::from_millis(300)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, 0);
+
+    let start = Instant::now();
+    let res = run_process_with(
+        Path::new("sh"),
+        &["-c", "sleep 30"],
+        None,
+        RunOptions { timeout: Some(Duration::from_millis(400)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(res.code, TIMEOUT_CODE);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
