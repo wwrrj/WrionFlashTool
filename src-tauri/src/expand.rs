@@ -488,15 +488,9 @@ impl ExpandSession {
                 userdata_info.first
             );
         }
-        if self.cfg.target_bytes % logical != 0 {
-            bail!(
-                "目标字节数 {} 无法被扇区大小 {} 整除",
-                self.cfg.target_bytes,
-                logical
-            );
-        }
-
-        let target_sectors = self.cfg.target_bytes / logical;
+        // 目标大小默认取自 minimum_super_bytes，未必按扇区对齐：向上取整到整扇区
+        let target_sectors = self.cfg.target_bytes.div_ceil(logical);
+        let target_bytes = target_sectors * logical;
         let new_super_last = super_info.first + target_sectors - 1;
         let new_userdata_first = new_super_last + 1;
 
@@ -522,7 +516,7 @@ impl ExpandSession {
             sector_bytes: logical,
             disk_sectors,
             last_usable_sector: last_usable,
-            target_bytes: self.cfg.target_bytes,
+            target_bytes,
             target_sectors,
             super_info,
             userdata_info,
