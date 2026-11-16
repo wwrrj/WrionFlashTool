@@ -81,10 +81,13 @@ fn test_config_builtin_expansion_and_id_defaults() {
     std::fs::write(&profile_p, content).unwrap();
     assert!(load_profile(root, &profile_p).unwrap().expansion.is_some());
 
-    // 非内置机型没有 [expansion] 时不启用
+    // 非内置机型没有 [expansion] 时同样启用，目标为 minimum_super_bytes
     let content = TEST_PROFILE.replace("codenames = [\"shennong\"]", "codenames = [\"aurora\"]");
     std::fs::write(&profile_p, content).unwrap();
-    assert!(load_profile(root, &profile_p).unwrap().expansion.is_none());
+    let p = load_profile(root, &profile_p).unwrap();
+    let exp = p.expansion.expect("未配置 [expansion] 也应可扩容");
+    assert_eq!(exp.target_bytes, p.minimum_super_bytes);
+    assert_eq!(exp.codenames, vec!["aurora"]);
 }
 
 #[test]
@@ -309,6 +312,34 @@ fn test_gpt_backup_zip_roundtrip_and_listing() {
     // 无效 GPT 不会写出备份
     assert!(write_backup_zip(&dir.path().join("bad.zip"), &[0u8; 64], TEST_PLAN).is_err());
     assert!(!dir.path().join("bad.zip").exists());
+}
+
+#[test]
+fn test_save_backup_copy_verifies_and_rejects_package_dirs() {
+    use wrion_flash_tool_lib::backup::{save_backup_copy, write_backup_zip};
+    let dir = tempdir().unwrap();
+    let rom = dir.path().join("rom");
+    let backup_dir = rom.join("backup");
+    let safe = dir.path().join("safe");
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    std::fs::create_dir_all(rom.join("images")).unwrap();
+    std::fs::create_dir_all(&safe).unwrap();
+
+    let zip_path = backup_dir.join("alpha-super-expand-20260101-120000.zip");
+    write_backup_zip(&zip_path, &fake_gpt(), TEST_PLAN).unwrap();
+    let forbidden = [rom.as_path(), backup_dir.as_path()];
+
+    let copy = save_backup_copy(&zip_path, &safe, &forbidden).unwrap();
+    assert_eq!(copy.file_name(), zip_path.file_name());
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&zip_path).unwrap());
+    // 再存一次同一位置不报错
+    assert!(save_backup_copy(&zip_path, &safe, &forbidden).is_ok());
+
+    // 刷机包目录及其子目录都不允许
+    assert!(save_backup_copy(&zip_path, &backup_dir, &forbidden).is_err());
+    assert!(save_backup_copy(&zip_path, &rom.join("images"), &forbidden).is_err());
+    // 源文件不存在
+    assert!(save_backup_copy(&rom.join("missing.zip"), &safe, &forbidden).is_err());
 }
 
 #[test]

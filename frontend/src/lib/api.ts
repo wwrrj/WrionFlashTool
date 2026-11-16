@@ -284,6 +284,16 @@ export const api = {
     return '官方分区表恢复成功';
   },
   openFolder: (path: string): Promise<void> => invoke('open_folder_cmd', { path }),
+  /** 在资源管理器中打开所在目录并选中该文件。 */
+  revealPath: async (path: string): Promise<void> => {
+    if (isTauri()) return invoke('reveal_path_cmd', { path });
+  },
+  /** 把扩容备份另存到 destDir（不能在刷机包目录内），写完会读回校验；返回副本路径。 */
+  saveBackupCopy: async (backupPath: string, destDir: string): Promise<string> => {
+    if (isTauri()) return invoke('save_backup_copy_cmd', { backupPath, destDir });
+    await wait(400);
+    return `${destDir}\\${backupPath.split(/[/\\]/).pop()}`;
+  },
 
   checkUpdate: async (): Promise<UpdateInfo> => {
     if (isTauri()) return invoke('check_update_cmd', {});
