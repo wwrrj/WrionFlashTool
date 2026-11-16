@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { DriverPromptModal } from './components/DriverPromptModal';
 import { ErrorModal } from './components/ErrorModal';
 import { LogDrawer } from './components/LogDrawer';
 import { NoticeModal } from './components/NoticeModal';
@@ -292,6 +293,7 @@ export function App() {
         <RunPage
           preparing={preparing} extraLabel={extraLabel} stage={events.stage} step={events.step} percent={events.percent}
           activity={events.activity} startedAt={startedAt} logs={events.logs} onShowLogs={showLogs}
+          onInstallDriver={() => events.setDriverMissing({ mode: 'fastbootd', devices: [] })}
         />
       )}
       {step === 'done' && <DonePage rebootWanted={options.reboot} rebooted={rebooted} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder} />}
@@ -330,6 +332,8 @@ export function App() {
           onCancel={() => { setSuperShort(null); setStep('device'); }}
         />
       )}
+      {/* 手机切换模式后电脑缺驱动：后端在等待，这里引导安装；识别到手机后后端会让它自动关闭 */}
+      {events.driverMissing && <DriverPromptModal info={events.driverMissing} onDismiss={() => events.setDriverMissing(null)} />}
       {/* 查看日志时暂时收起错误弹窗，关掉日志后回到这里，仍然可以重试 */}
       {error && !logsOpen && (
         <ErrorModal

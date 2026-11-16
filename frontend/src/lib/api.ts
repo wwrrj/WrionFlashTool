@@ -3,7 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { FLASH_STAGES } from '../wizard';
 import { isMac } from './platform';
 import type {
-  BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
+  BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
   FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome,
 } from '../types';
 
@@ -70,6 +70,9 @@ export function onPreview<T>(name: string, handler: (payload: T) => void) {
 
 const previewQuery = (name: string) => new URLSearchParams(window.location.search).get(name);
 
+/** 浏览器预览：模拟“缺驱动”时，等用户点了安装驱动再继续。 */
+let previewDriverInstalled: (() => void) | null = null;
+
 /** 浏览器预览：模拟刷入的阶段、实时动作、整体进度和日志。 */
 async function simulateFlash(preserveData: boolean, reboot: boolean) {
   const titles = FLASH_STAGES.map((s) => s.name);
@@ -96,9 +99,19 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
     await wait(140);
   }
   stage(4);
-  for (let waited = 1; waited <= 3; waited++) {
+  // 进入 fastbootd；?driver=prompt 模拟电脑缺少 fastbootd 驱动
+  const promptDriver = previewQuery('driver') === 'prompt' && !isMac;
+  for (let waited = 1; waited <= (promptDriver ? 9 : 3); waited++) {
     activity(`等待手机进入 Fastbootd… 已等待 ${waited} 秒`, undefined, true);
-    await wait(400);
+    await wait(promptDriver ? 250 : 400);
+  }
+  if (promptDriver) {
+    log('[驱动] 手机已进入 Fastbootd，但电脑缺少 USB 驱动（Android）。');
+    emitPreview<DriverMissingEvent | null>('driver_missing', { mode: 'fastbootd', devices: ['Android'] });
+    await Promise.race([new Promise<void>((resolve) => { previewDriverInstalled = resolve; }), wait(60000)]);
+    previewDriverInstalled = null;
+    emitPreview<DriverMissingEvent | null>('driver_missing', null);
+    log('USB 驱动已生效，手机已识别，继续刷入');
   }
   const parts = ['system', 'system_ext', 'product', 'vendor', 'odm', 'mi_ext'];
   const sizes = [5, 1, 3, 2, 1, 0.2];
@@ -235,6 +248,7 @@ export const api = {
   installUsbDriver: async (): Promise<UsbDriverInstallResult> => {
     if (isTauri()) return invoke('install_usb_driver_cmd');
     await wait(800);
+    previewDriverInstalled?.();
     return { reboot_required: false, message: 'USB 驱动已安装' };
   },
   cancelExtract: (): Promise<void> => (isTauri() ? invoke('cancel_extract_cmd') : Promise.resolve()),

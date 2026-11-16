@@ -128,6 +128,12 @@ export interface FlashActivityEvent {
   waiting: boolean;
 }
 
+/** 等待手机切换模式时发现它已连接但缺少 USB 驱动；驱动生效后后端会再推送 null。 */
+export interface DriverMissingEvent {
+  mode: 'fastbootd' | 'fastboot';
+  devices: string[];
+}
+
 
 export interface PartitionProgressEvent {
   name: string;

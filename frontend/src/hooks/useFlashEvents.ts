@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri, onPreview } from '../lib/api';
-import type { FlashActivityEvent, FlashStageEvent, FlashStepEvent, PartitionProgressEvent } from '../types';
+import type { DriverMissingEvent, FlashActivityEvent, FlashStageEvent, FlashStepEvent, PartitionProgressEvent } from '../types';
 
 /** 订阅后端推送的事件：Tauri 里用 listen，浏览器预览里用 api 派发的同名窗口事件。 */
 function subscribe<T>(name: string, handler: (payload: T) => void) {
@@ -46,6 +46,7 @@ export function useFlashEvents() {
   const [step, setStep] = useState<FlashStepEvent | null>(null);
   /** 整体进度（0–100）：只增不减，由阶段、步骤和实时动作里带的 percent 推进。 */
   const [percent, setPercent] = useState<number | null>(null);
+  const [driverMissing, setDriverMissing] = useState<DriverMissingEvent | null>(null);
   const { activity, reset: resetActivity } = useFlashActivity();
 
   const addLog = useCallback((line: string) => setLogs((prev) => [...prev, line].slice(-2000)), []);
@@ -63,9 +64,10 @@ export function useFlashEvents() {
       subscribe<PartitionProgressEvent>('partition_progress', setPartition),
       subscribe<FlashStepEvent>('flash_step', (e) => { setStep(e); advance(e.percent); }),
       subscribe<FlashActivityEvent>('flash_activity', (e) => advance(e.percent)),
+      subscribe<DriverMissingEvent | null>('driver_missing', setDriverMissing),
     ];
     return () => offs.forEach((off) => off());
   }, [addLog]);
 
-  return { logs, setLogs, addLog, stage, partition, step, percent, activity, resetProgress };
+  return { logs, setLogs, addLog, stage, partition, step, percent, activity, driverMissing, setDriverMissing, resetProgress };
 }

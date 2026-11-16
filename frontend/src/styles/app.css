@@ -443,5 +443,11 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .now-text em { color: var(--muted); font-style: normal; font-weight: 400; }
 .now-clock { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .now-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.wait-help { align-items: center; }
+.wait-help > span { flex: 1; }
+.wait-help .btn { flex: none; }
+
+.driver-alert.wide { max-width: none; margin-top: 0; }
+.driver-alert .btn { flex: none; }
 /* macOS：系统红绿灯按钮悬浮在左上角，标题栏左侧让出位置 */
 .titlebar.mac { padding-left: 84px; padding-right: 14px; }
