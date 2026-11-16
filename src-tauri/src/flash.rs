@@ -1,4 +1,4 @@
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use crate::config::{FlashProfile, ImageOp};
 use crate::device::{parse_size, run_process, DeviceSession, EnvReport};
 use crate::package::{is_preserved_data_partition, read_package_anti, validate_package};
 use crate::sdat2img::sdat2img;
-use crate::sparse::{build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse};
+use crate::sparse::{build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse, raw_to_sparse};
 
 pub const MIN_LOGICAL_FLASH_BYTES: u64 = 1024 * 1024;
 pub const SMALL_LOGICAL_RECREATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -468,16 +468,22 @@ pub fn convert_dat_to_sparse(
             "  │  img2simg：{} → sparse…（第 {} 次尝试）",
             name, attempt
         ));
-        let raw_str = raw.display().to_string();
-        let sparse_str = sparse.display().to_string();
         let started = Instant::now();
-        let res = run_process(
-            &profile.img2simg(),
-            &[&raw_str, &sparse_str],
-            Some(&session.logger),
-        )?;
-        if res.code != 0 {
-            bail!("img2simg 转换 {} 失败: {}", name, res.text);
+        if profile.uses_external_img2simg() {
+            let raw_str = raw.display().to_string();
+            let sparse_str = sparse.display().to_string();
+            let res = run_process(
+                &profile.img2simg(),
+                &[&raw_str, &sparse_str],
+                Some(&session.logger),
+            )?;
+            if res.code != 0 {
+                bail!("img2simg 转换 {} 失败: {}", name, res.text);
+            }
+        } else {
+            // 刷机包里的 img2simg 是 Windows 程序：其他系统用内置的转换
+            raw_to_sparse(&raw, sparse, |_, _| {})
+            .with_context(|| format!("转换 {} 为 sparse 失败", name))?;
         }
 
         let sparse_bytes = sparse.metadata()?.len();

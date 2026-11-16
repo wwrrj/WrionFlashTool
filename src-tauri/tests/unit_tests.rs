@@ -473,6 +473,55 @@ fn test_embedded_platform_tools_are_complete() {
 }
 
 #[test]
+fn test_raw_to_sparse_roundtrip() {
+    use wrion_flash_tool_lib::sparse::{extract_sparse_prefix, raw_to_sparse, CHUNK_FILL, CHUNK_RAW, SPARSE_MAGIC};
+    let dir = tempdir().unwrap();
+    let raw = dir.path().join("system.raw.img");
+    let sparse = dir.path().join("system.img");
+    let back = dir.path().join("back.img");
+
+    // 数据块、全零块、重复图案块交错，最后一块不满 4096 字节
+    let mut data = Vec::new();
+    data.extend((0..3 * 4096).map(|i| (i * 7 % 251) as u8));
+    data.extend(std::iter::repeat(0u8).take(20 * 4096));
+    data.extend(std::iter::repeat([0xde, 0xad, 0xbe, 0xef]).take(5 * 1024).flatten());
+    data.extend((0..4096).map(|i| (i % 13) as u8));
+    data.extend(std::iter::repeat(0u8).take(4096));
+    data.extend((0..1000).map(|i| (i % 17) as u8));
+    std::fs::write(&raw, &data).unwrap();
+
+    let mut reports = 0;
+    let size = raw_to_sparse(&raw, &sparse, |done, total| {
+        assert!(done <= total);
+        reports += 1;
+    })
+    .unwrap();
+    assert!(reports >= 2);
+    let bytes = std::fs::read(&sparse).unwrap();
+    assert_eq!(size, bytes.len() as u64);
+    // 全零和重复图案压成 FILL，sparse 文件明显小于原始镜像
+    assert!(bytes.len() < data.len() / 3, "{} vs {}", bytes.len(), data.len());
+    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), SPARSE_MAGIC);
+    let total_blocks = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+    let chunks = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
+    assert_eq!(total_blocks as usize, data.len().div_ceil(4096));
+    // RAW(3) FILL0(20) FILL(5) RAW(1) FILL0(1) RAW(1，补零)
+    assert_eq!(chunks, 6);
+    let first_type = u16::from_le_bytes(bytes[28..30].try_into().unwrap());
+    assert_eq!(first_type, CHUNK_RAW);
+    let second_offset = 28 + 12 + 3 * 4096;
+    assert_eq!(u16::from_le_bytes(bytes[second_offset..second_offset + 2].try_into().unwrap()), CHUNK_FILL);
+
+    // 还原后与原始内容一致（末尾补零到整块）
+    let written = extract_sparse_prefix(&sparse, &back, usize::MAX).unwrap();
+    let mut expected = data.clone();
+    expected.resize(data.len().div_ceil(4096) * 4096, 0);
+    assert_eq!(written, expected.len());
+    assert_eq!(std::fs::read(&back).unwrap(), expected);
+}
+
+#[cfg(windows)]
+#[test]
 fn test_usb_driver_extracts_signed_package_intact() {
     use wrion_flash_tool_lib::usb_driver::extract;
     let inf = extract().unwrap();

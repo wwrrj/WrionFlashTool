@@ -27,8 +27,10 @@ pub fn collect_required_paths(profile: &FlashProfile, preserve_data: bool) -> Ve
     ];
 
     if !profile.dynamic_partitions.is_empty() {
-        required.push(profile.img2simg());
-        required.push(profile.cygwin_dll());
+        if profile.uses_external_img2simg() {
+            required.push(profile.img2simg());
+            required.push(profile.cygwin_dll());
+        }
 
         if let Some(ref dat) = profile.wipe_super_dat {
             required.push(profile.super_dir.join(format!("{}.new.dat", dat)));

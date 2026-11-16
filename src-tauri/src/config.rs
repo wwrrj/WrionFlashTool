@@ -126,6 +126,12 @@ impl FlashProfile {
         }
     }
 
+    /// 是否用刷机包 tools/ 里的 img2simg.exe 转换 sparse。刷机包只带 Windows 版本，
+    /// 其他系统改用内置转换（[`crate::sparse::raw_to_sparse`]），也就不需要 img2simg.exe 和 cygwin1.dll。
+    pub fn uses_external_img2simg(&self) -> bool {
+        cfg!(windows)
+    }
+
     pub fn is_official(&self) -> bool {
         self.kind == "official"
     }
