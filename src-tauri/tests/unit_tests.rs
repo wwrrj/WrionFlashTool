@@ -315,6 +315,34 @@ fn test_gpt_backup_zip_roundtrip_and_listing() {
 }
 
 #[test]
+fn test_save_backup_copy_verifies_and_rejects_package_dirs() {
+    use wrion_flash_tool_lib::backup::{save_backup_copy, write_backup_zip};
+    let dir = tempdir().unwrap();
+    let rom = dir.path().join("rom");
+    let backup_dir = rom.join("backup");
+    let safe = dir.path().join("safe");
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    std::fs::create_dir_all(rom.join("images")).unwrap();
+    std::fs::create_dir_all(&safe).unwrap();
+
+    let zip_path = backup_dir.join("alpha-super-expand-20260101-120000.zip");
+    write_backup_zip(&zip_path, &fake_gpt(), TEST_PLAN).unwrap();
+    let forbidden = [rom.as_path(), backup_dir.as_path()];
+
+    let copy = save_backup_copy(&zip_path, &safe, &forbidden).unwrap();
+    assert_eq!(copy.file_name(), zip_path.file_name());
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&zip_path).unwrap());
+    // 再存一次同一位置不报错
+    assert!(save_backup_copy(&zip_path, &safe, &forbidden).is_ok());
+
+    // 刷机包目录及其子目录都不允许
+    assert!(save_backup_copy(&zip_path, &backup_dir, &forbidden).is_err());
+    assert!(save_backup_copy(&zip_path, &rom.join("images"), &forbidden).is_err());
+    // 源文件不存在
+    assert!(save_backup_copy(&rom.join("missing.zip"), &safe, &forbidden).is_err());
+}
+
+#[test]
 fn test_gpt_backup_rejects_mismatch() {
     use wrion_flash_tool_lib::backup::{inspect_backup, write_backup_zip};
     let dir = tempdir().unwrap();

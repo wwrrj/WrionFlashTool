@@ -219,3 +219,39 @@ pub fn write_backup_zip(dest: &Path, gpt: &[u8], plan_text: &str) -> Result<()> 
     fs::rename(&tmp, dest)?;
     Ok(())
 }
+
+/// 把备份另存一份到 `dest_dir`，写完后逐字节读回核对。
+///
+/// `forbidden` 里的目录（刷机包目录、默认备份目录）不能作为目标：
+/// 用户换包或删掉刷机包时会把它们整个删掉，另存到这些地方等于没存。
+pub fn save_backup_copy(src: &Path, dest_dir: &Path, forbidden: &[&Path]) -> Result<PathBuf> {
+    if !src.is_file() {
+        bail!("找不到备份文件：{}", src.display());
+    }
+    let dest_dir = dest_dir
+        .canonicalize()
+        .with_context(|| format!("无法访问所选文件夹：{}", dest_dir.display()))?;
+    for dir in forbidden {
+        if let Ok(dir) = dir.canonicalize() {
+            if dest_dir.starts_with(&dir) {
+                bail!(
+                    "不能保存在刷机包或默认备份文件夹里（{}）。删除或更换刷机包时它会被一起删掉，请换一个位置，例如 U 盘、其他磁盘或网盘同步文件夹。",
+                    dir.display().to_string().trim_start_matches(r"\?\")
+                );
+            }
+        }
+    }
+
+    let data = fs::read(src).with_context(|| format!("读取备份失败：{}", src.display()))?;
+    let name = src.file_name().ok_or_else(|| anyhow!("备份文件名无效"))?;
+    let dest = dest_dir.join(name);
+    if fs::read(&dest).ok().as_deref() != Some(&data[..]) {
+        fs::write(&dest, &data).with_context(|| format!("写入失败：{}", dest.display()))?;
+        let written = fs::read(&dest).with_context(|| format!("读回校验失败：{}", dest.display()))?;
+        if written != data {
+            let _ = fs::remove_file(&dest);
+            bail!("写入后校验不一致，请换一个位置重试：{}", dest.display());
+        }
+    }
+    Ok(PathBuf::from(dest.display().to_string().trim_start_matches(r"\?\")))
+}
