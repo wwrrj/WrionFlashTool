@@ -31,8 +31,15 @@ $Manifest = [ordered]@{
     files          = @([ordered]@{ name = "WrionFlashTool.exe"; label = "Windows x64"; sha256 = $Hash })
 }
 $Out = Join-Path $PSScriptRoot "version.json"
+# 保留 version.json 里其它工具的字段（如 wrion_settings，由 release-settings.ps1 维护）
+if (Test-Path $Out) {
+    $Existing = [IO.File]::ReadAllText($Out, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($Prop in $Existing.PSObject.Properties) {
+        if (-not $Manifest.Contains($Prop.Name)) { $Manifest[$Prop.Name] = $Prop.Value }
+    }
+}
 # 不带 BOM 的 UTF-8，浏览器和工具都能直接解析
-[IO.File]::WriteAllText($Out, ($Manifest | ConvertTo-Json -Depth 4) + "`n", (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText($Out, ($Manifest | ConvertTo-Json -Depth 8) + "`n", (New-Object Text.UTF8Encoding $false))
 
 Write-Host "==> 已生成 version.json：v$Version  SHA256 $Hash" -ForegroundColor Green
 Write-Host "    确认 123 云盘里已是这个 exe 后，运行 ./website/deploy.ps1 -Server <服务器> 发布" -ForegroundColor Yellow
