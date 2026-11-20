@@ -92,8 +92,10 @@ export function PackagePage({ pkg, profile, profileError, onNext, onShowNotice }
         <div className="badge-row">
           <div className="ready-badge"><CheckCircle2 size={15} /> 刷机包已就绪</div>
           {profile.kind === 'official' && <span className="kind-badge">小米官方线刷包</span>}
+          {profile.cloud && <span className="kind-badge" title={profile.cloud.notes.join('\n')}>已应用云端方案</span>}
         </div>
         <PackageSummary name={profile.package_name || profile.display_name} device={profile.display_name} codenames={profile.codenames} meta={[profile.author, profile.build_date].filter(Boolean).join(' · ')} />
+        {profile.cloud && <p className="muted">云端方案：{profile.cloud.title}{profile.cloud.profile_replaced ? '（已替换刷机方案）' : ''}{profile.cloud.files.length > 0 ? `，补充 ${profile.cloud.files.length} 个文件` : ''}</p>}
         <div className="card-actions">
           <button className="link-btn" onClick={onShowNotice}><BookOpen size={14} /> 刷入须知</button>
           <button className="btn" onClick={() => setChanging(true)}>更换刷机包</button>

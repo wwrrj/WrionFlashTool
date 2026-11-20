@@ -348,6 +348,7 @@ pub fn load_official(root: &Path) -> Result<FlashProfile> {
             keep_data_script: keep_ok.then(|| KEEP_DATA_SCRIPT.to_string()),
         }),
         platform_tools_dir: Some(tools),
+        cloud: None,
     })
 }
 

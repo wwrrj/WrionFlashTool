@@ -15,6 +15,7 @@ pub mod backup;
 pub mod official;
 pub mod platform_tools;
 pub mod update;
+pub mod cloud;
 pub mod usb_driver;
 pub mod commands;
 
