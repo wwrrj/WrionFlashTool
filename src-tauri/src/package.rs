@@ -75,7 +75,11 @@ pub fn validate_package(profile: &FlashProfile, preserve_data: bool) -> Result<(
         }
     }
     if !missing.is_empty() {
-        bail!("刷机包文件不完整：\n{}", missing.join("\n"));
+        let hint = match crate::cloud::last_error() {
+            Some(err) => format!("\n\n云端方案同步失败：{}\n请联网后重新打开刷机工具或重新选择刷机包。", err),
+            None => String::new(),
+        };
+        bail!("刷机包文件不完整：\n{}{}", missing.join("\n"), hint);
     }
 
     for part in &profile.dynamic_partitions {

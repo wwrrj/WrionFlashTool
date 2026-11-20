@@ -144,6 +144,10 @@ fn get_active_profile(rom_root: Option<&str>, profile_path: Option<&str>) -> Res
     }
     let p_path = profile_path.map(Path::new);
     let (root, resolved_p) = resolve_profile_path(r_path, p_path).map_err(|e| e.to_string())?;
+    if p_path.is_none() {
+        // 默认方案：先应用与本包匹配的云端方案（补文件 / 替换方案）。
+        return crate::cloud::load_profile_with_cloud(&root).map_err(|e| format!("{:#}", e));
+    }
     load_profile(&root, &resolved_p).map_err(|e| e.to_string())
 }
 

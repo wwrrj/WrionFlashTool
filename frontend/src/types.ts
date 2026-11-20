@@ -24,7 +24,16 @@ export interface ExpansionConfig {
   restore_confirm_word: string;
 }
 
+export interface CloudApplied {
+  id: string;
+  title: string;
+  notes: string[];
+  profile_replaced: boolean;
+  files: string[];
+}
+
 export interface FlashProfile {
+  cloud?: CloudApplied | null;
   rom_root: string;
   profile_path: string;
   codenames: string[];
