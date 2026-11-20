@@ -1,32 +1,84 @@
 {
-  "version": "2.3.0",
-  "date": "2026-11-16",
-  "notes": [
-    "Super 物理扩容不再需要刷机包单独开启：手机容量低于刷机包要求时，可直接一键扩容到所需大小",
-    "扩容完成后强制另存分区表备份到刷机包以外的位置，并读回校验，防止误删后无法恢复官方分区表",
-    "设备自带 sgdisk 保存分区表失败时，自动改用工具内置的 sgdisk 重试"
-  ],
-  "download_url": "https://1815751734.share.123pan.cn/123pan/aVuzVv-0JchH?pwd=wrrj",
-  "download_label": "123 云盘",
-  "min_version": "",
-  "files": [
-    {
-      "name": "WrionFlashTool.exe",
-      "label": "Windows x64",
-      "sha256": "d5a4ca00f3492a8b6e73d57a9a7f492e63b2d968f71ad6c9b1c009e6762c48bb"
-    }
-  ],
-  "wrion_settings": {
-    "version": "1.1.1",
-    "version_code": 111,
-    "date": "2026-11-16",
+    "version": "2.3.1",
+    "date": "2026-11-18",
     "notes": [
-      "测试附加设置自动更新：检查、通知与应用内安装"
+        "Super 扩容不再自动刷入包内 Recovery，改为使用手机当前的 Recovery，并检测是否有 root 权限",
+        "新增：扩容页可选择第三方 Recovery 镜像（.img），由工具自动刷入并校验 root 权限（适用于 ColorOS 17 等自带 Recovery 无 root 的机型）"
     ],
-    "apk_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
-    "download_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
+    "download_url": "https://flash.wwrrj.cn/downloads/WrionFlashTool-2.3.1.exe",
+    "download_label": "官网直链",
     "min_version": "",
-    "size": 1592998,
-    "sha256": "7d5897f0c0b8f3974993afdaa71b7eef1f941d36282075649503ed67ddcde4b9"
-  }
+    "files": [
+        {
+            "name": "WrionFlashTool.exe",
+            "label": "Windows x64",
+            "sha256": "f2dfb24c02bb6ab5d5784165dc11d2afd738580885115527d3f296479b9662d0"
+        }
+    ],
+    "wrion_ota": [],
+    "wrion_settings": {
+        "version": "1.1.1",
+        "version_code": 111,
+        "date": "2026-11-16",
+        "notes": [
+            "测试附加设置自动更新：检查、通知与应用内安装"
+        ],
+        "apk_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
+        "download_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
+        "min_version": "",
+        "size": 1592998,
+        "sha256": "7d5897f0c0b8f3974993afdaa71b7eef1f941d36282075649503ed67ddcde4b9"
+    },
+    "wrion_patches": [
+        {
+            "id": "houji-20261117.1-p24",
+            "device": "houji",
+            "version": "2026-11-19-patch",
+            "seq": 24,
+            "base": [
+                "20261117.1"
+            ],
+            "title": "修复充电增强开启后温度锁定 50℃，并保留此前修复",
+            "notes": [
+                "修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题（从相机服务修复，不再按应用逐个处理）。",
+                "修复支付宝指纹支付提示“系统指纹异常”、无法开通的问题。",
+                "修复安装补丁并重启后更新说明丢失的问题。",
+                "补丁记录新增：可查看多个版本的更新说明，可卸载当前补丁或取消待安装的补丁（卸载后重启生效）。",
+                "恢复全景息屏与灵感接续选项。",
+                "恢复息屏时单击显示指纹提示圈。",
+                "修复徕卡相机在 0.6x、3.2x、5x 及更高倍率拍照时自动退出的问题。",
+                "修复运营商视频通话打出去变成普通电话的问题。",
+                "修复游戏中声音破音、呲呲声的问题（关闭与本机不兼容的游戏音效）。",
+                "修复更换小米官方扩容电池后充电缓慢（约 8 W）的问题。",
+                "关闭息屏显示时，熄屏直接按指纹即可亮屏解锁。",
+                "修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题（同时缩短开机时间）。",
+                "修复附加设置“充电增强”开启后电池温度显示固定 50℃、充电功率被大幅限制的问题。"
+            ],
+            "url": "https://flash.wwrrj.cn/wrion-patches/houji-20261117.1-p24.zip",
+            "size": 212516647,
+            "sha256": "53c10c0ab75d32fe7c052b3e8fcd124a0555159cf2e0781e3516b0e62c4262c5"
+        },
+        {
+            "id": "shennong-20261118.1-p4",
+            "device": "shennong",
+            "version": "2026-11-19-patch",
+            "seq": 4,
+            "base": [
+                "20261118.1"
+            ],
+            "title": "修复扫一扫卡顿、隐私空间关屏与充电增强，并保留此前修复",
+            "notes": [
+                "恢复息屏单击显示指纹圈。",
+                "熄屏或息屏显示（AOD）时，按指纹区即可亮屏解锁。",
+                "更新前摄挖孔遮罩与顶部安全区。",
+                "竖屏状态栏高度调整到 147 px。",
+                "修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题。",
+                "修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题（同时缩短开机时间）。",
+                "修复附加设置“充电增强”开启后电池温度显示固定 50℃、充电功率被大幅限制的问题。"
+            ],
+            "url": "https://flash.wwrrj.cn/wrion-patches/shennong-20261118.1-p4.zip",
+            "size": 17850459,
+            "sha256": "f708c1ee19b918bda08a9ada724ac05b0fcae3dd9c96f1b5cc67588a516289c7"
+        }
+    ]
 }
