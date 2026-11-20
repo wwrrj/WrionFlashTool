@@ -22,16 +22,21 @@ pub struct PartInfo {
 }
 
 /// 读取扩容方案的步骤。
-pub const PLAN_STEPS: &[&str] = &["连接手机", "刷入包内 Recovery", "等待进入 Recovery", "准备分区工具", "读取分区表"];
+pub const PLAN_STEPS: &[&str] = &["连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具", "读取分区表"];
 /// 执行扩容的步骤（会重新进入 Recovery 并再次读取分区表）。
 pub const APPLY_STEPS: &[&str] = &[
-    "连接手机", "刷入包内 Recovery", "等待进入 Recovery", "准备分区工具", "读取分区表",
+    "连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具", "读取分区表",
     "备份分区表", "清除数据", "重写分区表", "格式化 userdata",
 ];
 /// 恢复官方分区表的步骤。
 pub const RESTORE_STEPS: &[&str] = &[
-    "检查备份", "连接手机", "刷入包内 Recovery", "等待进入 Recovery", "准备分区工具",
+    "检查备份", "连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具",
     "写入官方分区表", "核对分区范围", "清除数据",
+];
+
+/// 刷入用户选择的第三方 Recovery 的步骤。
+pub const FLASH_REC_STEPS: &[&str] = &[
+    "连接手机", "进入 Fastboot", "刷入 Recovery", "进入 Recovery", "检查 Recovery 权限",
 ];
 
 /// 推送给前端的 `expand_progress` 事件。
@@ -234,66 +239,34 @@ impl ExpandSession {
             self.detail(format!("等待手机进入 Fastboot… 已等待 {} 秒", start.elapsed().as_secs()));
             std::thread::sleep(Duration::from_secs(1));
         }
-        bail!("等待设备进入 fastboot 超时")
+        bail!("等待设备进入 fastboot 超时。请确认手机已连接，并已解锁 Bootloader")
     }
 
-    fn wait_for_recovery(&mut self) -> Result<()> {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(90) {
-            if self.adb_transport_state() == "recovery" {
-                return Ok(());
-            }
-            self.detail(format!("等待手机进入 Recovery… 已等待 {} 秒", start.elapsed().as_secs()));
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        bail!("等待包内 Recovery ADB 超时")
-    }
-
-    fn flash_package_recovery(&mut self) -> Result<()> {
-        let recovery_ops = self
-            .profile
-            .boot_chain
-            .iter()
-            .filter(|op| op.action == "flash" && op.partition.starts_with("recovery"))
-            .collect::<Vec<_>>();
-        if recovery_ops.is_empty() {
-            bail!("刷机包未配置 recovery_a/recovery_b，无法进入扩容所需 Recovery")
-        }
-
-        for op in recovery_ops {
-            let file = op
-                .file
-                .as_ref()
-                .ok_or_else(|| anyhow!("{} 缺少 recovery 镜像文件", op.partition))?;
-            let path = self.profile.images_dir.join(file);
-            if !path.is_file() {
-                bail!("包内 Recovery 镜像不存在：{:?}", path);
-            }
-            let path_arg = path.display().to_string();
-            self.fb_run(&["flash", &op.partition, path_arg.as_str()], false)?;
-        }
-        self.logger
-            .write("包内 Recovery 已刷入，正在重启到 Recovery");
-        self.fb_run(&["reboot", "recovery"], false)?;
-        self.mark("等待进入 Recovery");
-        self.wait_for_recovery()
-    }
-
-    pub fn ensure_recovery(&mut self) -> Result<()> {
+    /// 把用户选择的第三方 Recovery 镜像刷入手机，随后重启到该 Recovery 并确认有 root 权限。
+    /// 分区名优先取刷机包里 recovery 的刷入项，包里没有就用 recovery_a / recovery_b。
+    pub fn flash_custom_recovery(&mut self, image: &Path) -> Result<()> {
         self.mark("连接手机");
+        if !image.is_file() {
+            bail!("Recovery 镜像不存在：{:?}", image);
+        }
+        let mut magic = [0u8; 8];
+        {
+            use std::io::Read;
+            let mut f = std::fs::File::open(image)?;
+            let n = f.read(&mut magic)?;
+            if n < 8 || !(&magic == b"ANDROID!" || &magic == b"VNDRBOOT") {
+                bail!("{:?} 不是有效的 Recovery 镜像（需要 Android boot 格式的 .img）", image);
+            }
+        }
+
         let state = self.adb_transport_state();
-        if state == "recovery" {
-            self.logger
-                .write("当前已在 Recovery，先返回 bootloader 刷入包内 Recovery");
-            self.adb_run(&["reboot", "bootloader"], false)?;
-            std::thread::sleep(Duration::from_secs(2));
-        } else if !state.is_empty() {
+        if !state.is_empty() {
             self.logger
                 .write(&format!("检测到 ADB/{}，正在重启到 bootloader", state));
             self.adb_run(&["reboot", "bootloader"], false)?;
             std::thread::sleep(Duration::from_secs(2));
         }
-
+        self.mark("进入 Fastboot");
         self.wait_for_fastboot()?;
         let userspace = self
             .fb_run(&["getvar", "is-userspace"], true)
@@ -306,8 +279,98 @@ impl ExpandSession {
             std::thread::sleep(Duration::from_secs(2));
             self.wait_for_fastboot()?;
         }
-        self.mark("刷入包内 Recovery");
-        self.flash_package_recovery()?;
+
+        self.mark("刷入 Recovery");
+        let mut partitions: Vec<String> = self
+            .profile
+            .boot_chain
+            .iter()
+            .filter(|op| op.action == "flash" && op.partition.starts_with("recovery"))
+            .map(|op| op.partition.clone())
+            .collect();
+        if partitions.is_empty() {
+            partitions = vec!["recovery_a".to_string(), "recovery_b".to_string()];
+        }
+        let path_arg = image.display().to_string();
+        let mut flashed = 0;
+        for part in &partitions {
+            self.logger.write(&format!("正在刷入 Recovery 到 {}", part));
+            self.fb_run(&["flash", part, path_arg.as_str()], false)?;
+            flashed += 1;
+        }
+        if flashed == 0 {
+            bail!("没有可刷入的 recovery 分区");
+        }
+        self.logger.write("Recovery 已刷入，正在重启到 Recovery");
+        self.fb_run(&["reboot", "recovery"], false)?;
+        std::thread::sleep(Duration::from_secs(2));
+
+        self.mark("进入 Recovery");
+        self.wait_for_recovery()?;
+        self.mark("检查 Recovery 权限");
+        if !self.recovery_is_root() {
+            bail!("Recovery 已刷入，但进入后没有 root 权限的 ADB。请换一个第三方 Recovery 镜像再试。");
+        }
+        self.logger.write("第三方 Recovery 已就绪，ADB 具有 root 权限");
+        Ok(())
+    }
+
+    /// 官方 Recovery 没有 root 权限的 ADB，扩容必须用第三方 Recovery。
+    const NEED_THIRD_PARTY_REC: &'static str = "当前 Recovery 没有 root 权限的 ADB（多半是官方 Recovery），无法扩容。\
+        请先在扩容页点“选择 Recovery 镜像并刷入”，由工具把第三方 Recovery（如 TWRP）刷入手机，\
+        再重新操作。工具不会自动替换手机里现有的 Recovery。";
+
+    /// 等待 ADB 进入 Recovery。官方 Recovery 通常不会出现 recovery 状态的 ADB 设备
+    /// （最多是 sideload），超时或检测到 sideload 都按"需要第三方 Recovery"提示。
+    fn wait_for_recovery(&mut self) -> Result<()> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(90) {
+            match self.adb_transport_state().as_str() {
+                "recovery" => return Ok(()),
+                "sideload" => bail!("{}", Self::NEED_THIRD_PARTY_REC),
+                _ => {}
+            }
+            self.detail(format!("等待手机进入 Recovery… 已等待 {} 秒", start.elapsed().as_secs()));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        bail!("等待 Recovery 的 ADB 超时。{}", Self::NEED_THIRD_PARTY_REC)
+    }
+
+    /// 已在 Recovery 里的 ADB 是否有 root 权限。
+    fn recovery_is_root(&self) -> bool {
+        self.adb_shell("id", true)
+            .map(|out| out.contains("uid=0"))
+            .unwrap_or(false)
+    }
+
+    /// 让手机进入「当前已安装」的 Recovery，并确认它有 root 权限；不会刷入或替换任何 Recovery。
+    pub fn ensure_recovery(&mut self) -> Result<()> {
+        self.mark("连接手机");
+        let state = self.adb_transport_state();
+        if state == "recovery" {
+            self.logger.write("手机已在 Recovery，直接使用当前 Recovery");
+        } else {
+            self.mark("进入 Recovery");
+            if !state.is_empty() {
+                self.logger
+                    .write(&format!("检测到 ADB/{}，正在重启到 Recovery（不刷入任何 Recovery）", state));
+                self.adb_run(&["reboot", "recovery"], false)?;
+            } else if !self.fastboot_devices()?.is_empty() {
+                self.logger
+                    .write("检测到 Fastboot，正在重启到 Recovery（不刷入任何 Recovery）");
+                self.fb_run(&["reboot", "recovery"], false)?;
+            } else {
+                bail!("未检测到手机，请用数据线连接手机（开机、Recovery、Fastboot 均可）后重试");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+
+        self.mark("检查 Recovery 权限");
+        self.wait_for_recovery()?;
+        if !self.recovery_is_root() {
+            bail!("{}", Self::NEED_THIRD_PARTY_REC);
+        }
+        self.logger.write("Recovery ADB 具有 root 权限");
 
         let dev_out = self
             .adb_shell("getprop ro.product.device", true)

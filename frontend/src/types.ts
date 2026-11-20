@@ -24,7 +24,16 @@ export interface ExpansionConfig {
   restore_confirm_word: string;
 }
 
+export interface CloudApplied {
+  id: string;
+  title: string;
+  notes: string[];
+  profile_replaced: boolean;
+  files: string[];
+}
+
 export interface FlashProfile {
+  cloud?: CloudApplied | null;
   rom_root: string;
   profile_path: string;
   codenames: string[];
@@ -208,7 +217,7 @@ export interface BackupInfo {
 }
 
 export interface ExpandProgressEvent {
-  phase: 'plan' | 'apply' | 'restore' | 'id' | 'root';
+  phase: 'plan' | 'apply' | 'restore' | 'id' | 'root' | 'recovery';
   steps: string[];
   /** 当前步骤序号（从 0 开始）；等于 steps.length 表示全部完成。 */
   current: number;
