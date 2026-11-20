@@ -1,6 +1,6 @@
 [package]
 name = "wrion_flash_tool"
-version = "2.3.0"
+version = "2.3.1"
 description = "Wrion FlashTool：配置驱动的 Android fastboot 刷机工具 (Tauri v2 + Rust)"
 authors = ["Wrion Team"]
 edition = "2021"
@@ -28,6 +28,9 @@ regex = "1.10"
 anyhow = "1.0"
 thiserror = "2.0"
 ureq = "2"
+sha2 = "0.10"
+base64 = "0.22"
+ed25519-dalek = "2"
 
 [dev-dependencies]
 tempfile = "3"

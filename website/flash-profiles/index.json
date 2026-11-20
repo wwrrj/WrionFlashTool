@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "houji-20261116.1-super-empty",
+      "match_profile_sha256": "783018b75c296b9439aa52b1c7305b9a37348368e25547411eb0c9c74dfcc58a",
+      "title": "补齐 16 GiB 空 super 布局",
+      "notes": [
+        "首次线刷需要的空 super 布局漏打进包里，由云端补齐",
+        "布局：qti_dynamic_partitions_a/b，8 个逻辑分区"
+      ],
+      "files": [
+        {
+          "path": "images/super_empty_16g.img",
+          "url": "https://flash.wwrrj.cn/flash-profiles/houji-20261116.1-super-empty/images/super_empty_16g.img",
+          "size": 405556,
+          "sha256": "dcb36c36b0321a372c5048e982938fffdc1e9832e6bd25a36f232dfe3df91347"
+        }
+      ]
+    },
+    {
+      "id": "shennong-20261116.1-super-empty",
+      "match_profile_sha256": "0a71c3930a7ed6b45a6236bf135a77f55bea30d88ce3dc8ba14a035a97dc49cb",
+      "title": "补齐 16 GiB 空 super 布局",
+      "notes": [
+        "首次线刷需要的空 super 布局漏打进包里，由云端补齐",
+        "布局：qti_dynamic_partitions_a/b，8 个逻辑分区"
+      ],
+      "files": [
+        {
+          "path": "images/super_empty_16g.img",
+          "url": "https://flash.wwrrj.cn/flash-profiles/shennong-20261116.1-super-empty/images/super_empty_16g.img",
+          "size": 405556,
+          "sha256": "dcb36c36b0321a372c5048e982938fffdc1e9832e6bd25a36f232dfe3df91347"
+        }
+      ]
+    }
+  ]
+}

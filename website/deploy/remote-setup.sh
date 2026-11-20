@@ -54,6 +54,18 @@ if [ ! -f "$CONF" ]; then
   sed -e "s#__DOMAIN__#$DOMAIN#g" -e "s#__ROOT__#$ROOT#g" /tmp/nginx-site.conf | $SUDO tee "$CONF" >/dev/null
   [ -n "$LINK" ] && $SUDO ln -sf "$CONF" "$LINK"
 fi
+
+# 下载规则独立维护，每次部署同步，避免旧的禁用规则使新版本直链返回 404。
+DOWNLOAD_CONF="/etc/nginx/snippets/wrion-flash-downloads.conf"
+tr -d '\r' < /tmp/nginx-downloads.conf > /tmp/nginx-downloads.lf
+$SUDO mkdir -p /etc/nginx/snippets
+if ! $SUDO cmp -s /tmp/nginx-downloads.lf "$DOWNLOAD_CONF"; then
+  echo "--> 更新 nginx 安装包下载规则"
+  if [ -f "$DOWNLOAD_CONF" ]; then
+    $SUDO cp -a "$DOWNLOAD_CONF" "$DOWNLOAD_CONF.bak.$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  $SUDO install -m 644 /tmp/nginx-downloads.lf "$DOWNLOAD_CONF"
+fi
 $SUDO nginx -t
 $SUDO systemctl reload nginx
 
@@ -70,5 +82,5 @@ if [ "$MODE" = "https" ]; then
   fi
 fi
 
-rm -f /tmp/wrion-site.tgz /tmp/nginx-site.conf /tmp/remote-setup.sh
+rm -f /tmp/wrion-site.tgz /tmp/nginx-site.conf /tmp/nginx-downloads.conf /tmp/nginx-downloads.lf /tmp/remote-setup.sh
 echo "==> 部署完成：$DOMAIN"

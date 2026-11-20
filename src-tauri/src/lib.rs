@@ -15,6 +15,7 @@ pub mod backup;
 pub mod official;
 pub mod platform_tools;
 pub mod update;
+pub mod cloud;
 pub mod usb_driver;
 pub mod commands;
 
@@ -45,6 +46,7 @@ pub fn run() {
             commands::board_id_fix_cmd,
             commands::get_expand_plan_cmd,
             commands::apply_expand_cmd,
+            commands::flash_recovery_cmd,
             commands::list_backups_cmd,
             commands::restore_backup_cmd,
             commands::clean_work_dir_cmd,

@@ -4,7 +4,7 @@ use tauri::{AppHandle, command};
 
 use crate::config::{load_profile, resolve_profile_path, FlashProfile};
 use crate::device::{DeviceSession, EnvReport};
-use crate::expand::{ExpandPlan, ExpandSession, APPLY_STEPS, PLAN_STEPS, RESTORE_STEPS};
+use crate::expand::{ExpandPlan, ExpandSession, APPLY_STEPS, FLASH_REC_STEPS, PLAN_STEPS, RESTORE_STEPS};
 use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env, wipe_userdata, FlashResult, WipeOutcome};
 use crate::idflash::run_id_flash;
 use crate::logger::Logger;
@@ -144,6 +144,10 @@ fn get_active_profile(rom_root: Option<&str>, profile_path: Option<&str>) -> Res
     }
     let p_path = profile_path.map(Path::new);
     let (root, resolved_p) = resolve_profile_path(r_path, p_path).map_err(|e| e.to_string())?;
+    if p_path.is_none() {
+        // 默认方案：先应用与本包匹配的云端方案（补文件 / 替换方案）。
+        return crate::cloud::load_profile_with_cloud(&root).map_err(|e| format!("{:#}", e));
+    }
     load_profile(&root, &resolved_p).map_err(|e| e.to_string())
 }
 
@@ -551,6 +555,29 @@ pub async fn get_expand_plan_cmd(
         let plan = session.build_plan()?;
         session.finish();
         Ok::<_, anyhow::Error>(plan)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// 把用户选择的第三方 Recovery 镜像刷入手机（扩容需要带 root 的 Recovery）。
+#[command]
+pub async fn flash_recovery_cmd(
+    app: AppHandle,
+    rom_root: Option<String>,
+    image_path: String,
+) -> Result<String, String> {
+    let profile = get_active_profile(rom_root.as_deref(), None)?;
+    let mut logger = Logger::new(Some(app));
+    let _ = logger.start(&profile.logs_dir, "wrion-recovery").map_err(|e| e.to_string())?;
+    let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
+
+    tokio::task::spawn_blocking(move || {
+        session.begin("recovery", FLASH_REC_STEPS);
+        session.flash_custom_recovery(std::path::Path::new(&image_path))?;
+        session.finish();
+        Ok::<_, anyhow::Error>("第三方 Recovery 已刷入，手机当前停在 Recovery 中，可以直接读取扩容方案".to_string())
     })
     .await
     .map_err(|e| e.to_string())?

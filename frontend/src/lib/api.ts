@@ -331,19 +331,25 @@ export const api = {
 
   expandPlan: async (): Promise<ExpandPlan> => {
     if (isTauri()) return invoke('get_expand_plan_cmd', {});
-    await simulateExpand('plan', ['连接手机', '刷入包内 Recovery', '等待进入 Recovery', '准备分区工具', '读取分区表']);
+    await simulateExpand('plan', ['连接手机', '进入 Recovery', '检查 Recovery 权限', '准备分区工具', '读取分区表']);
     return previewPlan;
+  },
+  /** 把用户选择的第三方 Recovery 镜像刷入手机，并确认它有 root 权限。 */
+  flashRecovery: async (imagePath: string): Promise<string> => {
+    if (isTauri()) return invoke('flash_recovery_cmd', { imagePath });
+    await simulateExpand('recovery', ['连接手机', '进入 Fastboot', '刷入 Recovery', '进入 Recovery', '检查 Recovery 权限']);
+    return '第三方 Recovery 已刷入，手机当前停在 Recovery 中，可以直接读取扩容方案';
   },
   applyExpand: async (confirmWord: string): Promise<string> => {
     if (isTauri()) return invoke('apply_expand_cmd', { confirmWord });
-    await simulateExpand('apply', ['连接手机', '刷入包内 Recovery', '等待进入 Recovery', '准备分区工具', '读取分区表', '备份分区表', '清除数据', '重写分区表', '格式化 userdata']);
+    await simulateExpand('apply', ['连接手机', '进入 Recovery', '检查 Recovery 权限', '准备分区工具', '读取分区表', '备份分区表', '清除数据', '重写分区表', '格式化 userdata']);
     return 'D:\\Preview\\ROM\\backup\\shennong-super-expand-20261010-170000.zip';
   },
   listBackups: (): Promise<BackupInfo[]> => (isTauri() ? invoke('list_backups_cmd', {}) : Promise.resolve(previewBackups)),
   inspectBackup: (backupPath: string): Promise<BackupInfo> => invoke('inspect_backup_cmd', { backupPath }),
   restoreBackup: async (backupPath: string, confirmWord: string): Promise<string> => {
     if (isTauri()) return invoke('restore_backup_cmd', { backupPath, confirmWord });
-    await simulateExpand('restore', ['检查备份', '连接手机', '刷入包内 Recovery', '等待进入 Recovery', '准备分区工具', '写入官方分区表', '核对分区范围', '清除数据']);
+    await simulateExpand('restore', ['检查备份', '连接手机', '进入 Recovery', '检查 Recovery 权限', '准备分区工具', '写入官方分区表', '核对分区范围', '清除数据']);
     return '官方分区表恢复成功';
   },
   openFolder: (path: string): Promise<void> => invoke('open_folder_cmd', { path }),

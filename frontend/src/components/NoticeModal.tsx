@@ -14,6 +14,12 @@ export function NoticeModal({ profile, onClose }: { profile: FlashProfile; onClo
       {profile.notes.length > 0
         ? <ol className="notice-list">{profile.notes.map((note, i) => <li key={i}>{note}</li>)}</ol>
         : <p className="muted">这个刷机包没有提供额外说明。</p>}
+      {profile.cloud && (
+        <div className="callout">
+          <FileText size={16} />
+          <span>已应用云端方案：<b>{profile.cloud.title}</b>{profile.cloud.notes.length > 0 && <>。{profile.cloud.notes.join('；')}</>}</span>
+        </div>
+      )}
       <div className="callout warn">
         <ShieldAlert size={16} />
         <span>本工具<b>不会</b>执行锁定 Bootloader 的操作。</span>
