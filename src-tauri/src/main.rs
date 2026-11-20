@@ -86,7 +86,12 @@ fn main() {
             }
         };
 
-        let profile = match load_profile(&root, &prof_path) {
+        let loaded = if profile_arg.is_none() {
+            wrion_flash_tool_lib::cloud::load_profile_with_cloud(&root)
+        } else {
+            load_profile(&root, &prof_path)
+        };
+        let profile = match loaded {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("配置错误: {}", e);

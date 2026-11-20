@@ -90,6 +90,9 @@ pub struct FlashProfile {
     /// 指定时 fastboot / adb 直接取自这个目录（内置的完整 platform-tools）；为空时用刷机包 tools/platform-tools。
     #[serde(default)]
     pub platform_tools_dir: Option<PathBuf>,
+    /// 已应用的云端刷机方案（补文件或替换方案）；没有时为空。
+    #[serde(default)]
+    pub cloud: Option<crate::cloud::CloudApplied>,
 }
 
 fn default_kind() -> String {
@@ -659,5 +662,6 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
         official: None,
         // fastboot / adb 优先使用内置的完整 platform-tools；释放失败时才退回刷机包自带的
         platform_tools_dir: crate::platform_tools::tools_dir().ok(),
+        cloud: None,
     })
 }
