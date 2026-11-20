@@ -26,7 +26,7 @@ type Tab = 'expand' | 'restore';
  * 扩容：start → reading（读取方案）→ confirm → running → done
  * 恢复：start（选择备份）→ confirm → running → done
  */
-type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'done';
+type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'done' | 'flashing';
 
 const gib = (bytes?: number | null) => (bytes ? `${(bytes / GIB).toFixed(2)} GiB` : '—');
 
@@ -45,7 +45,10 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   const [backupAcked, setBackupAcked] = useState(false);
   const { progress, reset: resetProgress } = useExpandProgress();
 
-  const busy = stage === 'reading' || stage === 'running';
+  const [recImage, setRecImage] = useState<string | null>(null);
+  const [recNotice, setRecNotice] = useState<string | null>(null);
+
+  const busy = stage === 'reading' || stage === 'running' || stage === 'flashing';
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 
   const expandWord = config.confirm_word || 'EXPAND';
@@ -87,6 +90,15 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
     setPlan(await api.expandPlan());
     setWord('');
     setStage('confirm');
+  });
+
+  const flashRecovery = () => runTask('flashing', 'start', async () => {
+    if (!recImage) return;
+    setRecNotice(null);
+    const message = await api.flashRecovery(recImage);
+    onLog(`[Recovery] ${message}`);
+    setRecNotice(message);
+    setStage('start');
   });
 
   const applyExpand = () => runTask('running', 'confirm', async () => {
@@ -134,8 +146,8 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
 
   // ---------- 执行中：实时进度 ----------
   if (busy) {
-    const title = stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
-    const description = stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : '整个过程需要几分钟，期间手机会多次重启。';
+    const title = stage === 'flashing' ? '正在刷入第三方 Recovery' : stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
+    const description = stage === 'flashing' ? '只刷入 Recovery 分区，不会清除手机数据。手机会重启到 Fastboot 和 Recovery。' : stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : '整个过程需要几分钟，期间手机会多次重启。';
     return <ToolProgress title={title} description={description} progress={progress} logs={logs} onShowLogs={onShowLogs} />;
   }
 
@@ -214,10 +226,20 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
         {tabs}
         <div className="callout danger"><TriangleAlert size={16} /><span>扩容会重新划分手机的 GPT 分区表，<b>手机里的全部数据都会被清空</b>。开始前会自动备份分区表并压缩保存。</span></div>
         <section className="card">
+          <div className="card-title">第三方 Recovery</div>
+          <p className="muted">扩容需要手机装有<b>带 root 权限的第三方 Recovery</b>（如 TWRP）。如果手机现在是官方 Recovery，请选择第三方 Recovery 镜像（.img），工具会帮你刷入。刷入只替换 Recovery，不会清除数据；手机需已解锁 Bootloader。已经装有第三方 Recovery 的不需要这一步，工具也不会自动替换它。</p>
+          {recImage && <code className="mono guard-path">{recImage}</code>}
+          {recNotice && <div className="callout info"><CheckCircle2 size={16} /><span>{recNotice}</span></div>}
+          <div className="inline-actions">
+            <button className="btn" onClick={() => void pickFile('Recovery 镜像', ['img']).then((p) => { if (p) { setRecImage(p); setRecNotice(null); } })}><FileArchive size={15} /> 选择 Recovery 镜像</button>
+            <button className="btn" disabled={!recImage} onClick={() => void flashRecovery()}><HardDrive size={15} /> 刷入所选 Recovery</button>
+          </div>
+        </section>
+        <section className="card">
           <div className="card-title">流程</div>
           <ol className="steps compact">
             <li>连接手机（开机、Recovery、Fastboot 均可）</li>
-            <li>工具刷入包内 Recovery，读取分区表并计算扩容方案（只读取，不修改）</li>
+            <li>工具重启到手机当前的 Recovery（不会自动刷入或替换 Recovery），确认有 root 权限后读取分区表并计算扩容方案（只读取，不修改）</li>
             <li>你确认方案并输入确认词后，才会备份并修改分区</li>
           </ol>
         </section>
