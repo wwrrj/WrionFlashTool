@@ -34,6 +34,54 @@ fn normalize_external_path(value: &str) -> String {
     value.to_string()
 }
 
+/// Windows 上把含中文等非 ASCII 字符的路径换成 8.3 短路径（如 `E:\XIAOMI~1\...`）。
+///
+/// 刷机包里的 img2simg（cygwin）以及部分命令行工具按 ANSI 代码页解析参数，
+/// 路径里有中文时会找不到文件。短路径只含 ASCII，可以绕开这个问题。
+/// 文件还不存在时（输出文件）只转换它所在的目录；卷上关闭了 8.3 短名时保持原样。
+#[cfg(windows)]
+pub fn ascii_path_arg(value: &str) -> String {
+    if value.is_ascii() || !(value.contains('\\') || value.contains('/')) {
+        return value.to_string();
+    }
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return value.to_string();
+    }
+    if path.exists() {
+        return short_path(path).unwrap_or_else(|| value.to_string());
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if parent.exists() && name.to_string_lossy().is_ascii() => short_path(parent)
+            .map(|p| Path::new(&p).join(name).display().to_string())
+            .unwrap_or_else(|| value.to_string()),
+        _ => value.to_string(),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ascii_path_arg(value: &str) -> String {
+    value.to_string()
+}
+
+/// GetShortPathNameW；结果仍含非 ASCII（短名被关闭）时返回 None。
+#[cfg(windows)]
+fn short_path(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let short = std::ffi::OsString::from_wide(&buf[..n]).to_string_lossy().into_owned();
+    short.is_ascii().then_some(short)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdbDevice {
     pub serial: String,
@@ -89,6 +137,10 @@ fn build_command_with_log_args(
         let cmd_str = format!("{} {}", command_path.display(), shown.join(" "));
         lg.write(&cmd_str);
     }
+
+    // 日志里保留原路径；实际传给程序的路径在 Windows 上换成不含中文的短路径
+    let command_path = PathBuf::from(ascii_path_arg(&command_path.to_string_lossy()));
+    let normalized_args: Vec<String> = normalized_args.iter().map(|arg| ascii_path_arg(arg)).collect();
 
     #[cfg(windows)]
     let mut cmd = {
