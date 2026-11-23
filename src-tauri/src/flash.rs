@@ -545,7 +545,54 @@ pub fn convert_dat_to_sparse(
     app_handle: Option<&AppHandle>,
 ) -> Result<u64> {
     let raw = profile.work_dir.join(format!("{}.raw.img", name));
-    let mut out_size = restore_dat_to_raw(profile, session, name, dat, &raw, app_handle)?;
+    let out_size = restore_dat_to_raw(profile, session, name, dat, &raw, app_handle)?;
+    raw_to_logical_sparse(profile, session, name, raw, true, out_size, sparse, pad_to_bytes)
+}
+
+/// `format = "img"` 的动态分区：直接用刷机包里的原始镜像转 sparse，不经过 DAT 还原。
+/// 原始镜像只读使用；需要补零时先复制到工作目录，不改刷机包里的文件。
+pub fn convert_img_to_sparse(
+    profile: &FlashProfile,
+    session: &DeviceSession,
+    name: &str,
+    img: &Path,
+    sparse: &Path,
+    pad_to_bytes: Option<u64>,
+) -> Result<u64> {
+    if !img.is_file() {
+        bail!("缺少 {}.img，无法刷入该分区", name);
+    }
+    std::fs::create_dir_all(&profile.work_dir)?;
+    let size = std::fs::metadata(img)?.len();
+    session
+        .logger
+        .write(&format!("  │  直接使用原始镜像 {}.img（{} 字节）", name, size));
+    raw_to_logical_sparse(profile, session, name, img.to_path_buf(), false, size, sparse, pad_to_bytes)
+}
+
+/// 把原始镜像转成可安全刷入逻辑分区的 sparse 镜像，返回逻辑分区大小。
+/// `owned` 为 false 时 `raw` 是刷机包里的文件：要补零时先复制一份再改。
+#[allow(clippy::too_many_arguments)]
+fn raw_to_logical_sparse(
+    profile: &FlashProfile,
+    session: &DeviceSession,
+    name: &str,
+    mut raw: PathBuf,
+    mut owned: bool,
+    mut out_size: u64,
+    sparse: &Path,
+    pad_to_bytes: Option<u64>,
+) -> Result<u64> {
+    let take_ownership = |raw: &mut PathBuf, owned: &mut bool| -> Result<()> {
+        if !*owned {
+            let copy = profile.work_dir.join(format!("{}.raw.img", name));
+            session.logger.write(&format!("  │  需要补零，先把 {}.img 复制到工作目录", name));
+            std::fs::copy(&*raw, &copy).with_context(|| format!("复制 {:?} 失败", raw))?;
+            *raw = copy;
+            *owned = true;
+        }
+        Ok(())
+    };
     if session.dry_run {
         session.logger.write(&format!(
             "  ├─ [dry-run] img2simg {:?} -> {:?}",
@@ -558,6 +605,7 @@ pub fn convert_dat_to_sparse(
 
     let target_size = logical_flash_size(out_size, pad_to_bytes);
     if target_size > out_size {
+        take_ownership(&mut raw, &mut owned)?;
         let f = std::fs::OpenOptions::new().write(true).open(&raw)?;
         f.set_len(target_size)?;
         session.logger.write(&format!(
@@ -623,6 +671,7 @@ pub fn convert_dat_to_sparse(
             break;
         }
 
+        take_ownership(&mut raw, &mut owned)?;
         let f = std::fs::OpenOptions::new().write(true).open(&raw)?;
         f.set_len(safe_size)?;
         let _ = std::fs::remove_file(sparse);
@@ -636,7 +685,9 @@ pub fn convert_dat_to_sparse(
         }
     }
 
-    let _ = std::fs::remove_file(&raw);
+    if owned {
+        let _ = std::fs::remove_file(&raw);
+    }
     Ok(out_size)
 }
 
@@ -988,11 +1039,14 @@ pub fn flash_dynamic_partitions(
     for (i, part) in profile.dynamic_partitions.iter().enumerate() {
         let index = i + 1;
         let target = format!("{}{}", part.name, profile.slot_suffix);
-        let dat = profile.super_dir.join(format!("{}.new.dat", part.name));
+        let data = part.data_file(&profile.super_dir);
         let sparse = profile.work_dir.join(format!("{}.img", part.name));
         session.logger.write(&format!(
-            "  ├─ [{}/{}] 转换与刷写 {} DAT → sparse",
-            index, total, part.name
+            "  ├─ [{}/{}] 转换与刷写 {} {} → sparse",
+            index,
+            total,
+            part.name,
+            if part.raw_image { "IMG" } else { "DAT" }
         ));
 
         let part_start = parts_start + parts_width * (done_bytes as f64 / total_bytes as f64);
@@ -1005,15 +1059,19 @@ pub fn flash_dynamic_partitions(
         }
 
         session.set_scope(part_start, part_width * CONVERT_SHARE);
-        let flashed_size = convert_dat_to_sparse(
-            profile,
-            session,
-            &part.name,
-            &dat,
-            &sparse,
-            part.pad_to_bytes,
-            app_handle,
-        )?;
+        let flashed_size = if part.raw_image {
+            convert_img_to_sparse(profile, session, &part.name, &data, &sparse, part.pad_to_bytes)?
+        } else {
+            convert_dat_to_sparse(
+                profile,
+                session,
+                &part.name,
+                &data,
+                &sparse,
+                part.pad_to_bytes,
+                app_handle,
+            )?
+        };
 
         let flash_start = part_start + part_width * (CONVERT_SHARE + SPARSE_SHARE);
         session.set_scope(flash_start, part_width * (1.0 - CONVERT_SHARE - SPARSE_SHARE));

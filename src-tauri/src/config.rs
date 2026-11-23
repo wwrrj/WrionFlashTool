@@ -13,8 +13,23 @@ pub struct ImageOp {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DynamicPartition {
     pub name: String,
+    /// 刷机包里该分区文件的字节数：`format = "dat"` 时是 `<name>.new.dat`，`"img"` 时是 `<name>.img`
     pub dat_bytes: u64,
     pub pad_to_bytes: Option<u64>,
+    /// true：`images/super/<name>.img` 原始镜像（测试用，免去打包成 DAT）；false：`<name>.new.dat` + `transfer.list`
+    #[serde(default)]
+    pub raw_image: bool,
+}
+
+impl DynamicPartition {
+    /// 刷机包里该分区的数据文件
+    pub fn data_file(&self, super_dir: &Path) -> PathBuf {
+        if self.raw_image {
+            super_dir.join(format!("{}.img", self.name))
+        } else {
+            super_dir.join(format!("{}.new.dat", self.name))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -496,10 +511,16 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
                     bail!("dynamic.partitions[{}].pad_to_bytes 不能小于 dat_bytes", i);
                 }
             }
+            let raw_image = match tbl.get("format").and_then(|v| v.as_str()).map(str::trim) {
+                None | Some("dat") => false,
+                Some("img") => true,
+                Some(other) => bail!("dynamic.partitions[{}].format 只能是 dat 或 img：{:?}", i, other),
+            };
             dynamic_partitions.push(DynamicPartition {
                 name,
                 dat_bytes: dat_bytes as u64,
                 pad_to_bytes,
+                raw_image,
             });
         }
     }

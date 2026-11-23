@@ -77,8 +77,10 @@ pub fn collect_required_paths(profile: &FlashProfile, preserve_data: bool) -> Ve
     }
 
     for part in &profile.dynamic_partitions {
-        required.push(profile.super_dir.join(format!("{}.new.dat", part.name)));
-        required.push(profile.super_dir.join(format!("{}.transfer.list", part.name)));
+        required.push(part.data_file(&profile.super_dir));
+        if !part.raw_image {
+            required.push(profile.super_dir.join(format!("{}.transfer.list", part.name)));
+        }
     }
 
     required
@@ -101,12 +103,14 @@ pub fn validate_package(profile: &FlashProfile, preserve_data: bool) -> Result<(
     }
 
     for part in &profile.dynamic_partitions {
-        let path = profile.super_dir.join(format!("{}.new.dat", part.name));
+        let path = part.data_file(&profile.super_dir);
         let actual = std::fs::metadata(&path)?.len();
         if actual != part.dat_bytes {
             bail!(
-                "{}.new.dat 大小异常：预期 {} 字节，实际 {} 字节",
-                part.name, part.dat_bytes, actual
+                "{:?} 大小异常：预期 {} 字节，实际 {} 字节",
+                path.file_name().unwrap_or_default(),
+                part.dat_bytes,
+                actual
             );
         }
     }
