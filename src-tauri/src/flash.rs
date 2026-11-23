@@ -574,19 +574,37 @@ pub fn convert_dat_to_sparse(
         ));
         let started = Instant::now();
         session.activity(&format!("正在压缩 {} 镜像，大分区需要一两分钟…", name), None);
-        if profile.uses_external_img2simg() {
+        let external = profile.uses_external_img2simg() && {
+            let exe = profile.img2simg();
+            let ok = crate::package::is_valid_windows_exe(&exe);
+            if !ok {
+                session.logger.write(&format!(
+                    "  │  刷机包里的 {:?} 已损坏或不是有效的 Windows 程序（可能解压不完整或被杀毒软件处理过），改用内置转换",
+                    exe
+                ));
+            }
+            ok
+        };
+        let external_ok = external && {
             let raw_str = raw.display().to_string();
             let sparse_str = sparse.display().to_string();
-            let res = run_process(
-                &profile.img2simg(),
-                &[&raw_str, &sparse_str],
-                Some(&session.logger),
-            )?;
-            if res.code != 0 {
-                bail!("img2simg 转换 {} 失败: {}", name, res.text);
+            match run_process(&profile.img2simg(), &[&raw_str, &sparse_str], Some(&session.logger)) {
+                Ok(res) if res.code == 0 && sparse.metadata().map(|m| m.len() > 0).unwrap_or(false) => true,
+                Ok(res) => {
+                    session.logger.write(&format!(
+                        "  │  img2simg 转换 {} 失败（{}）：{}，改用内置转换",
+                        name, res.code, res.text.trim()
+                    ));
+                    false
+                }
+                Err(e) => {
+                    session.logger.write(&format!("  │  无法运行 img2simg：{}，改用内置转换", e));
+                    false
+                }
             }
-        } else {
-            // 刷机包里的 img2simg 是 Windows 程序：其他系统用内置的转换
+        };
+        if !external_ok {
+            // 刷机包里的 img2simg 是 Windows 程序：其他系统、或它无法使用时用内置的转换
             raw_to_sparse(&raw, sparse, |done, total| {
                 let pct = if total > 0 { done * 100 / total } else { 0 };
                 session.activity(&format!("正在压缩 {} 镜像（{}%）", name, pct), None);

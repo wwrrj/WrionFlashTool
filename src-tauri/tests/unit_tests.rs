@@ -783,3 +783,22 @@ fn test_process_runner_streams_lines_and_stops_waiting() {
     assert_eq!(res.code, TIMEOUT_CODE);
     assert!(start.elapsed() < Duration::from_secs(10));
 }
+
+#[test]
+fn detects_broken_windows_exe() {
+    use wrion_flash_tool_lib::package::is_valid_windows_exe;
+    let dir = tempdir().unwrap();
+    let empty = dir.path().join("empty.exe");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(!is_valid_windows_exe(&empty));
+    let garbage = dir.path().join("garbage.exe");
+    std::fs::write(&garbage, vec![0u8; 4096]).unwrap();
+    assert!(!is_valid_windows_exe(&garbage));
+    assert!(!is_valid_windows_exe(&dir.path().join("missing.exe")));
+    #[cfg(windows)]
+    {
+        let real = std::env::current_exe().unwrap();
+        assert!(is_valid_windows_exe(&real));
+    }
+}
+
