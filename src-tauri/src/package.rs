@@ -20,17 +20,35 @@ fn image_path(profile: &FlashProfile, op: &ImageOp) -> Option<PathBuf> {
     op.file.as_ref().map(|f| profile.images_dir.join(f))
 }
 
+/// 是否是能运行的 Windows 程序：开头 `MZ`，0x3C 处指向的位置是 `PE\0\0`。
+/// 文件为空、被截断或被杀毒软件改写时，Windows 会弹出“不支持的 16 位应用程序”，
+/// 所以运行前先检查，避免刷机卡在这个弹窗上。
+pub fn is_valid_windows_exe(path: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let check = || -> std::io::Result<bool> {
+        let mut f = std::fs::File::open(path)?;
+        let mut head = [0u8; 64];
+        f.read_exact(&mut head)?;
+        if &head[..2] != b"MZ" {
+            return Ok(false);
+        }
+        let pe_offset = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as u64;
+        let mut sig = [0u8; 4];
+        f.seek(SeekFrom::Start(pe_offset))?;
+        f.read_exact(&mut sig)?;
+        Ok(&sig == b"PE\0\0")
+    };
+    path.is_file() && check().unwrap_or(false)
+}
+
 pub fn collect_required_paths(profile: &FlashProfile, preserve_data: bool) -> Vec<PathBuf> {
     let mut required = vec![
         profile.fastboot(),
         profile.adb(),
     ];
 
+    // img2simg.exe / cygwin1.dll 不再是必需文件：缺失或损坏时刷机会改用内置的 sparse 转换
     if !profile.dynamic_partitions.is_empty() {
-        if profile.uses_external_img2simg() {
-            required.push(profile.img2simg());
-            required.push(profile.cygwin_dll());
-        }
 
         if let Some(ref dat) = profile.wipe_super_dat {
             required.push(profile.super_dir.join(format!("{}.new.dat", dat)));
@@ -59,8 +77,10 @@ pub fn collect_required_paths(profile: &FlashProfile, preserve_data: bool) -> Ve
     }
 
     for part in &profile.dynamic_partitions {
-        required.push(profile.super_dir.join(format!("{}.new.dat", part.name)));
-        required.push(profile.super_dir.join(format!("{}.transfer.list", part.name)));
+        required.push(part.data_file(&profile.super_dir));
+        if !part.raw_image {
+            required.push(profile.super_dir.join(format!("{}.transfer.list", part.name)));
+        }
     }
 
     required
@@ -83,12 +103,14 @@ pub fn validate_package(profile: &FlashProfile, preserve_data: bool) -> Result<(
     }
 
     for part in &profile.dynamic_partitions {
-        let path = profile.super_dir.join(format!("{}.new.dat", part.name));
+        let path = part.data_file(&profile.super_dir);
         let actual = std::fs::metadata(&path)?.len();
         if actual != part.dat_bytes {
             bail!(
-                "{}.new.dat 大小异常：预期 {} 字节，实际 {} 字节",
-                part.name, part.dat_bytes, actual
+                "{:?} 大小异常：预期 {} 字节，实际 {} 字节",
+                path.file_name().unwrap_or_default(),
+                part.dat_bytes,
+                actual
             );
         }
     }
