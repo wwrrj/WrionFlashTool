@@ -1,84 +1,141 @@
 {
-    "version": "2.3.1",
-    "date": "2026-11-18",
+  "version": "2.3.2",
+  "date": "2026-11-27",
+  "notes": [
+    "修复 2.3.1 扩容时提示找不到 GPT 备份（gpt-before.bin）：自动选择手机上可写的临时目录，并核对备份确实生成",
+    "恢复官方分区表页面也可以刷入第三方 Recovery",
+    "刷机包里的 img2simg.exe 损坏时（弹出「不支持的 16 位应用程序」）自动改用内置转换，不再卡住",
+    "支持刷机包放在中文路径下",
+    "新增小米 15 Pro（haotian）内置扩容参数"
+  ],
+  "download_url": "https://flash.wwrrj.cn/downloads/WrionFlashTool-2.3.2.exe",
+  "download_label": "官网直链",
+  "min_version": "",
+  "files": [
+    {
+      "name": "WrionFlashTool.exe",
+      "label": "Windows x64",
+      "sha256": "0f405e7c22d758ee444dba35c33102e529973ec26c0e146c3b2366c0c5c737b5"
+    }
+  ],
+  "wrion_ota": [
+    {
+      "device": "houji",
+      "from_base": "20261117.1",
+      "to_base": "20261127.1",
+      "type": "delta",
+      "version": "20261127.1",
+      "date": "20261127",
+      "title": "系统更新 20261127.1",
+      "notes": [
+        "本次更新包含首版（20261117.1）以来的全部修复，已安装热补丁 p24 的用户也建议升级。",
+        "【新功能】新增小米相册与相册云同步（不含小米查找设备），附加设置里可关闭小米相册。",
+        "【新功能】手电筒支持无极调节亮度。",
+        "【新功能】双击电源键调出小米钱包时不再锁屏；更新默认 NFC 钱包路由。",
+        "【新功能】附加设置新增系统更新，之后可在线增量升级，无需再刷完整包。",
+        "【新功能】恢复全景息屏与灵感接续两种息屏样式。",
+        "【新功能】关闭息屏显示时，熄屏直接按指纹即可亮屏解锁。",
+        "【新功能】补丁记录可查看多个版本的更新说明，可卸载当前补丁或取消待安装的补丁。",
+        "【通话】修复锁屏接电话后界面卡死、约 1 分钟后自动重启的问题。",
+        "【通话】修复 QQ、微信等通话时对方能听到手机里播放声音（回声）的问题。",
+        "【通话】修复运营商视频通话打出去变成普通电话的问题。",
+        "【声音】修复小布语音唤醒在应用商店更新后失效的问题。",
+        "【声音】修复游戏中声音破音、呲呲声的问题。",
+        "【相机】修复账号里更换头像时点「拍摄照片」卡住的问题。",
+        "【相机】修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题。",
+        "【相机】修复徕卡相机在 0.6x、3.2x、5x 及更高倍率拍照时自动退出的问题。",
+        "【充电】修复无线充电约 10 秒后断开的问题。",
+        "【充电】修复更换小米官方扩容电池后充电缓慢（约 8 W）的问题。",
+        "【充电】修复开启「充电增强」后电池温度固定显示 50℃、充电功率被大幅限制的问题。",
+        "【指纹与支付】修复支付宝指纹支付提示「系统指纹异常」、无法开通的问题。",
+        "【指纹与支付】恢复息屏时单击显示指纹提示圈。",
+        "【系统】修复手电筒长按后二级菜单显示「关」的问题。",
+        "【系统】修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题，同时缩短开机时间。",
+        "【系统】修复安装补丁并重启后更新说明丢失的问题。",
+        "【更新服务】热补丁因冲突暂停后，冲突解除即可恢复，不再被永久停用。",
+        "【更新服务】补丁装不上时可显示占用系统文件的 root 模块名称。",
+        "【更新服务】附加设置可代抓诊断日志，方便反馈问题。",
+        "【更新服务】系统更新安装前核对引导固件，防止写坏底层分区。",
+        "【注意】升级会移除 Magisk / KernelSU，需要用新版本的 init_boot 重新修补。"
+      ],
+      "size": 255381494,
+      "sha256": "c946eac9dc86e2e1095c05a7e29770372d638aa02cf50dd6e8fa0c7c65a01f17",
+      "payload_properties": {
+        "FILE_HASH": "yUbqydyG4uEJXAWn4pdwNy1jiqAs9Q3W6PoMfGWgHxc=",
+        "FILE_SIZE": "255381494",
+        "METADATA_HASH": "hv7dkhDeI4x8r2QpfULqXZ6fLdOoPk+AnQZH5l8Keaw=",
+        "METADATA_SIZE": "30784623"
+      },
+      "required_space": 13015666678,
+      "min_settings_version_code": 130,
+      "url": "https://1815751734.cdn.123clouddisk.com/1815751734/Xiaomi14-OTA/houji-20261117.1-to-20261127.1-r2/payload.bin",
+      "descriptor": "eyJkYXRlIjoiMjAyNjExMjciLCJkZXZpY2UiOiJob3VqaSIsImRldmljZV9jb25maWdfc2hhMjU2IjoiZmE1YTdjOWY3Njc2Y2E0MDhkNjgxYTdhMmUyMzAxZmU2YTc2MjM0MDczYTUyYWY3NjZjN2NmOTY5M2IwMWMwMSIsImZvcm1hdCI6MSwiZnJvbV9iYXNlIjoiMjAyNjExMTcuMSIsIm1heF90aW1lc3RhbXAiOjE3OTU4MjM5OTksIm1pbl9zZXR0aW5nc192ZXJzaW9uX2NvZGUiOjEzMCwibm90ZXMiOlsi5pys5qyh5pu05paw5YyF5ZCr6aaW54mI77yIMjAyNjExMTcuMe+8ieS7peadpeeahOWFqOmDqOS/ruWkje+8jOW3suWuieijheeDreihpeS4gSBwMjQg55qE55So5oi35Lmf5bu66K6u5Y2H57qn44CCIiwi44CQ5paw5Yqf6IO944CR5paw5aKe5bCP57Gz55u45YaM5LiO55u45YaM5LqR5ZCM5q2l77yI5LiN5ZCr5bCP57Gz5p+l5om+6K6+5aSH77yJ77yM6ZmE5Yqg6K6+572u6YeM5Y+v5YWz6Zet5bCP57Gz55u45YaM44CCIiwi44CQ5paw5Yqf6IO944CR5omL55S1562S5pSv5oyB5peg5p6B6LCD6IqC5Lqu5bqm44CCIiwi44CQ5paw5Yqf6IO944CR5Y+M5Ye755S15rqQ6ZSu6LCD5Ye65bCP57Gz6ZKx5YyF5pe25LiN5YaN6ZSB5bGP77yb5pu05paw6buY6K6kIE5GQyDpkrHljIXot6/nlLHjgIIiLCLjgJDmlrDlip/og73jgJHpmYTliqDorr7nva7mlrDlop7ns7vnu5/mm7TmlrDvvIzkuYvlkI7lj6/lnKjnur/lop7ph4/ljYfnuqfvvIzml6DpnIDlho3liLflrozmlbTljIXjgIIiLCLjgJDmlrDlip/og73jgJHmgaLlpI3lhajmma/mga/lsY/kuI7ngbXmhJ/mjqXnu63kuKTnp43mga/lsY/moLflvI/jgIIiLCLjgJDmlrDlip/og73jgJHlhbPpl63mga/lsY/mmL7npLrml7bvvIznhoTlsY/nm7TmjqXmjInmjIfnurnljbPlj6/kuq7lsY/op6PplIHjgIIiLCLjgJDmlrDlip/og73jgJHooaXkuIHorrDlvZXlj6/mn6XnnIvlpJrkuKrniYjmnKznmoTmm7TmlrDor7TmmI7vvIzlj6/ljbjovb3lvZPliY3ooaXkuIHmiJblj5bmtojlvoXlronoo4XnmoTooaXkuIHjgIIiLCLjgJDpgJror53jgJHkv67lpI3plIHlsY/mjqXnlLXor53lkI7nlYzpnaLljaHmrbvjgIHnuqYgMSDliIbpkp/lkI7oh6rliqjph43lkK/nmoTpl67popjjgIIiLCLjgJDpgJror53jgJHkv67lpI0gUVHjgIHlvq7kv6HnrYnpgJror53ml7blr7nmlrnog73lkKzliLDmiYvmnLrph4zmkq3mlL7lo7Dpn7PvvIjlm57lo7DvvInnmoTpl67popjjgIIiLCLjgJDpgJror53jgJHkv67lpI3ov5DokKXllYbop4bpopHpgJror53miZPlh7rljrvlj5jmiJDmma7pgJrnlLXor53nmoTpl67popjjgIIiLCLjgJDlo7Dpn7PjgJHkv67lpI3lsI/luIPor63pn7PllKTphpLlnKjlupTnlKjllYblupfmm7TmlrDlkI7lpLHmlYjnmoTpl67popjjgIIiLCLjgJDlo7Dpn7PjgJHkv67lpI3muLjmiI/kuK3lo7Dpn7PnoLTpn7PjgIHlkbLlkbLlo7DnmoTpl67popjjgIIiLCLjgJDnm7jmnLrjgJHkv67lpI3otKblj7fph4zmm7TmjaLlpLTlg4/ml7bngrnjgIzmi43mkYTnhafniYfjgI3ljaHkvY/nmoTpl67popjjgIIiLCLjgJDnm7jmnLrjgJHkv67lpI3lvq7kv6HjgIFRUeOAgeaUr+S7mOWuneetieaJq+S4gOaJq+aJk+W8gOimgeWNoSAxMCDnp5LnmoTpl67popjjgIIiLCLjgJDnm7jmnLrjgJHkv67lpI3lvpXljaHnm7jmnLrlnKggMC42eOOAgTMuMnjjgIE1eCDlj4rmm7Tpq5jlgI3njofmi43nhafml7boh6rliqjpgIDlh7rnmoTpl67popjjgIIiLCLjgJDlhYXnlLXjgJHkv67lpI3ml6Dnur/lhYXnlLXnuqYgMTAg56eS5ZCO5pat5byA55qE6Zeu6aKY44CCIiwi44CQ5YWF55S144CR5L+u5aSN5pu05o2i5bCP57Gz5a6Y5pa55omp5a6555S15rGg5ZCO5YWF55S157yT5oWi77yI57qmIDggV++8ieeahOmXrumimOOAgiIsIuOAkOWFheeUteOAkeS/ruWkjeW8gOWQr+OAjOWFheeUteWinuW8uuOAjeWQjueUteaxoOa4qeW6puWbuuWumuaYvuekuiA1MOKEg+OAgeWFheeUteWKn+eOh+iiq+Wkp+W5hemZkOWItueahOmXrumimOOAgiIsIuOAkOaMh+e6ueS4juaUr+S7mOOAkeS/ruWkjeaUr+S7mOWuneaMh+e6ueaUr+S7mOaPkOekuuOAjOezu+e7n+aMh+e6ueW8guW4uOOAjeOAgeaXoOazleW8gOmAmueahOmXrumimOOAgiIsIuOAkOaMh+e6ueS4juaUr+S7mOOAkeaBouWkjeaBr+Wxj+aXtuWNleWHu+aYvuekuuaMh+e6ueaPkOekuuWciOOAgiIsIuOAkOezu+e7n+OAkeS/ruWkjeaJi+eUteetkumVv+aMieWQjuS6jOe6p+iPnOWNleaYvuekuuOAjOWFs+OAjeeahOmXrumimOOAgiIsIuOAkOezu+e7n+OAkeS/ruWkjemakOengeepuumXtOaJk+W8gOmakOiXj+W6lOeUqOWQju+8jOWFs+Wxj+WGjeS6ruWxj+W6lOeUqOS7jeWcqOWJjeWPsOeahOmXrumimO+8jOWQjOaXtue8qeefreW8gOacuuaXtumXtOOAgiIsIuOAkOezu+e7n+OAkeS/ruWkjeWuieijheihpeS4geW5tumHjeWQr+WQjuabtOaWsOivtOaYjuS4ouWkseeahOmXrumimOOAgiIsIuOAkOabtOaWsOacjeWKoeOAkeeDreihpeS4geWboOWGsueqgeaaguWBnOWQju+8jOWGsueqgeino+mZpOWNs+WPr+aBouWkje+8jOS4jeWGjeiiq+awuOS5heWBnOeUqOOAgiIsIuOAkOabtOaWsOacjeWKoeOAkeihpeS4geijheS4jeS4iuaXtuWPr+aYvuekuuWNoOeUqOezu+e7n+aWh+S7tueahCByb290IOaooeWdl+WQjeensOOAgiIsIuOAkOabtOaWsOacjeWKoeOAkemZhOWKoOiuvue9ruWPr+S7o+aKk+iviuaWreaXpeW/l++8jOaWueS+v+WPjemmiOmXrumimOOAgiIsIuOAkOabtOaWsOacjeWKoeOAkeezu+e7n+abtOaWsOWuieijheWJjeaguOWvueW8leWvvOWbuuS7tu+8jOmYsuatouWGmeWdj+W6leWxguWIhuWMuuOAgiIsIuOAkOazqOaEj+OAkeWNh+e6p+S8muenu+mZpCBNYWdpc2sgLyBLZXJuZWxTVe+8jOmcgOimgeeUqOaWsOeJiOacrOeahCBpbml0X2Jvb3Qg6YeN5paw5L+u6KGl44CCIl0sInBhcnRpdGlvbnMiOlt7ImNvd19zaXplIjoyOTAyNTg1LCJuYW1lIjoib2RtIiwic2hhMjU2IjoiNDMxOTVkOGJjNjgyNzkyNGUxZGVmMmMxZjBmMDhiNGY2NmUwZDRhZjRlMTBhMTg0ZDg5MTRlOWNhMDU4ZDk2NyIsInNpemUiOjIzMTEyNDE3MjgsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjIyMDQ0MDMsIm5hbWUiOiJ2ZW5kb3IiLCJzaGEyNTYiOiIyODg1YzJmZGRjMTBiMGJiYmMxODg1NjY5ZDQzY2Q3YmE3MTcwNDBkZWEyZWM4OWNhNWUzZGVhZmYwNTk5MTVhIiwic2l6ZSI6NDcwMzM5NTg0LCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjoxMTUyNzA3NCwibmFtZSI6InByb2R1Y3QiLCJzaGEyNTYiOiJkZGY4NGVmYTkwODI1MjNjMmI3YmU3OTM0OWMyYzZiZjBlMTQyYzI3NTY1YzFkMzYzZGIxZDc2ZTU0OTg1YzIwIiwic2l6ZSI6MzIyNDA4NDQ4LCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjoyNDE5NTYxMjEsIm5hbWUiOiJzeXN0ZW0iLCJzaGEyNTYiOiIwYzExYmY5MzQ2NzdlZGZmNDM3ZDI5ODljMDQ4OWY1MjUwNDUwZGUxMTQ0NjAzNTAyNDViY2VlMTBiNjhhYzgwIiwic2l6ZSI6NzU0MjEzMjczNiwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MjA4MDg1NjgsIm5hbWUiOiJzeXN0ZW1fZXh0Iiwic2hhMjU2IjoiNmQ2NDU5NTg5ZjI0YWU5NGJiYTQyNjkwODFhYThlODA2NDcyOWNkZmU4MTFkODY5NjY3MzAwZDYzMzlhMGE2NyIsInNpemUiOjk5NDY0ODA2NCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6NTM0NDc4MywibmFtZSI6Im1pX2V4dCIsInNoYTI1NiI6IjFlMDkyOGJmMzAwYzllYTFiODRmZTUwZGM5ODRiMGVlMGI3ZTE0NzNiNWRhMGU2Y2Y3YzEwN2RjYjc0NjQxNDMiLCJzaXplIjozMjIzNTUyLCJzb3VyY2VfZGVwZW5kZW50IjpmYWxzZX0seyJjb3dfc2l6ZSI6MTUyMTI4MjAsIm5hbWUiOiJzeXN0ZW1fZGxrbSIsInNoYTI1NiI6IjAzYjY1MTVmYjg5ZWYyZTUwN2M5N2ViNTQ5ZTMzOWFkNDNhMTVjMGYyZTJhNGY3MmUyNWM1YjU1Y2FmNTUzYzMiLCJzaXplIjoxNDQwOTcyOCwic291cmNlX2RlcGVuZGVudCI6ZmFsc2V9LHsiY293X3NpemUiOjIzNjEyNjk4LCJuYW1lIjoidmVuZG9yX2Rsa20iLCJzaGEyNTYiOiI3ZDNhNzczZTllYTI2N2FkNDk0ZmFlNTQ2YjRhOTQ5NWUxZmQ1MWIwMDZkYTljNWU0Njc3NTY2Y2EzMWM0ZmU1Iiwic2l6ZSI6MjgxMzk1MjAsInNvdXJjZV9kZXBlbmRlbnQiOmZhbHNlfSx7ImNvd19zaXplIjowLCJuYW1lIjoiYWJsIiwic2hhMjU2IjoiN2NmMTMzMTRiMGNhMjc0MzY4OTNmMDc5MmE5NDhkNGM0MDlkZmJiNWZiNWQ4YmUyMjk3ZmQzMGVhNzE2NTllNyIsInNpemUiOjMwNzIwMCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6InhibCIsInNoYTI1NiI6ImJiYjYwYTQyOTZlZjE4NWNkOGE1YTQ2YmFmYjc1NTA4YTVjNjJhOTBhMGMyNmJhZTIzYzlkYTZjYjQ5MzlhMDciLCJzaXplIjoxMTE4MjA4LCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoieGJsX2NvbmZpZyIsInNoYTI1NiI6IjJkOWRhZWY4ZjIwOTdjZWE3NTNkMWFhYzE1ZWJjNWI5OWI2NGRmYjhhNzhkNDI4ZmYxMWZlMzRiZWViMDRkODciLCJzaXplIjoyMjUyODAsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJjcHVjcF9kdGIiLCJzaGEyNTYiOiI5ZWU5YWU2NjA4YjBlZDI4MTYwMjYxZWI3NmFhNjkwYWFiMDBiZWRkOTIzZmFkODNiMGVlMTRlNzNmMzEwZjI3Iiwic2l6ZSI6MTYzODQsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJzaHJtIiwic2hhMjU2IjoiYWQwNTg0NDIxNGYyZTFjZDYzNjAxMjliOTE4N2QyYTE5NDI2ZTE3OTAxYTg5OGY1YWE1ZGUxZDJhN2E2NzdhNCIsInNpemUiOjEzOTI2NCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6ImFvcCIsInNoYTI1NiI6ImMwZDdmNTljYzI0Njg4MGU4MjRiZDI5ODk2MDYyZjNiMmJjOThkY2NjMDQ4MTViZWU1NmNiMzI5NjUzMWVjYjAiLCJzaXplIjozMzU4NzIsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJhb3BfY29uZmlnIiwic2hhMjU2IjoiNDg1MGNmYmU3Nzg0MmNhY2MzOTBkNzBkZTA2ZmRhM2UzOGJmMWQ0OGZmN2ZkN2NiOTIyZjI4ODczODY1OGFmYyIsInNpemUiOjI4NjcyLCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoidHoiLCJzaGEyNTYiOiJmMGQzYjhiMjc2MzJjOTE5YmY3NzVhOTRhYjc3MGQ3ZGM1YjFmOTU2Mjk4NDI0NDYzYTllZjRjMThjOWJlNTY1Iiwic2l6ZSI6NDE0MTA1Niwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6ImRldmNmZyIsInNoYTI1NiI6IjI1MzQ5OGM4NWUyMWNmMjA5Yjg1NzFhZjJjNWM4ZmJlZTkzN2Q4YTA0MjU1OTk2MjFkM2I4NDNlYzgwMjU5NzciLCJzaXplIjo2MTQ0MCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6ImZlYXRlbmFibGVyIiwic2hhMjU2IjoiOGZkOWM2NjRjNDc3YTE0NmYyYmViOWNhY2Q2MmI3YzljNWY2NGY1ZjAxNWNhOGFhYTY4ZWZjY2I5Y2JmOGJmNCIsInNpemUiOjEwNjQ5Niwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6Imh5cCIsInNoYTI1NiI6IjdjNDhhNWE2OWZmOGFjMDAyNTcxNzVmYjNjNjc1YzZkM2EzMTUyOGQzNDQxODY5MzA2NjA4OTFiNzRlOWFkZDgiLCJzaXplIjoxNTExNDI0LCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoidWVmaSIsInNoYTI1NiI6ImNlNDMxYWJhNjY5MjE4NjdiZTA5ZWMwNTFkODUyOGNhZjEwMTFiMjhlZjhjNzE3MzczMjRmNmMxZDJkYTE3YWEiLCJzaXplIjoyOTQ5MTIwLCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoidWVmaXNlY2FwcCIsInNoYTI1NiI6IjUyYjhmZjc3NmYyMDE2OGQ4YjJlMDVkM2YyYTEwZTg2MTUwMjdhN2M2MDA1YzZkYjc1NDc2ODc4ODZmNjAwOTUiLCJzaXplIjoyMDA3MDQsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJzcHVzZXJ2aWNlIiwic2hhMjU2IjoiMDQ2NDk0YTIxY2Q3ODk3NjVkODdlOTUxZGRiNWI4MzFjZTdiZjNiZTczNTE5NWUyY2ZkY2ZmMTRjMTM4YTg3MSIsInNpemUiOjk4MzA0LCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoibW9kZW0iLCJzaGEyNTYiOiJiNDQ3Yzg3Y2EzOTM1OTM0ZThlMTdiZGFkZWZmOGE4ZjBkNTBkZTE4NmNiZWQzNDBiNzRhZDAyNjdmOTdjMmVjIiwic2l6ZSI6MTMwMDM1NzEyLCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoibW9kZW1maXJtd2FyZSIsInNoYTI1NiI6IjNlNjQzYmEzOTA0Nzg5YTRjNzJiNDAxYWJkYjg4MmI4NDI3MDUzY2U2N2RjMDgyMzUyMDIyYTEzMWI4ZmU3MDEiLCJzaXplIjoyMzY1ODkwNTYsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJibHVldG9vdGgiLCJzaGEyNTYiOiIxNWFhMDY5ZTZkNTcwOWFlNzE3MTM3N2YwMWUxM2I3MDY3NGQxZDg1MmM5MDEwMzg0MDI1YWZiNDZmYTdkNGE5Iiwic2l6ZSI6MTQ3MDQ2NCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6ImRzcCIsInNoYTI1NiI6IjFmMzQ4M2M4YjkzZDViYmM3YTg5ZTA0OWI4ZWNjNTI2ZjhkNzc0NjJmZGYwNGI0Njg1OTRiOTgzMGNmYTgyMzkiLCJzaXplIjo2NzEwODg2NCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6ImtleW1hc3RlciIsInNoYTI1NiI6IjQxMzIzZDA2Y2NiOGI4YTk5ZGViYjZkMWVjY2JkZWM4ODUyMjRjMWJhZWZkYTk0YTk1MWU0ZGYwMzZmNGM5NjkiLCJzaXplIjo0NDIzNjgsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJxdXBmdyIsInNoYTI1NiI6IjdlMTJmZWE1MDdkZGUzMjFhNDM5MTUxZGM2OWUzM2VhMGUxNTRiZWY0ZGM4MWJhOGJlYjE4NjY3ZjMwM2MyZGMiLCJzaXplIjo2MTQ0MCwic291cmNlX2RlcGVuZGVudCI6dHJ1ZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6Im11bHRpaW1nb2VtIiwic2hhMjU2IjoiYzM1MDIwNDczYWVkMWI0NjQyY2Q3MjZjYWQ3MjdiNjNmZmYyODI0YWQ2OGNlZGQ3ZmZiNzNjN2NiZDg5MDQ3OSIsInNpemUiOjMyNzY4LCJzb3VyY2VfZGVwZW5kZW50Ijp0cnVlfSx7ImNvd19zaXplIjowLCJuYW1lIjoibXVsdGlpbWdxdGkiLCJzaGEyNTYiOiJiMjY4ZjZiNWFlOGY4MDM4ZGNhNzJiNmRlMDEyODIyNzNmODFiNjBlMmVkNjQ2ZDA2M2NiZjVmYTYzZWNiNTBiIiwic2l6ZSI6MTIyODgsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJjcHVjcCIsInNoYTI1NiI6Ijk1NzgzYzFjNzliNTU2Y2NjYThjODA1ZDk3NDJkZTRmMmZlMjI5NTFhNDdkMjlhOWU4YWU5MGRiMGQ3MzUxYWMiLCJzaXplIjoyNTM5NTIsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJ4YmxfcmFtZHVtcCIsInNoYTI1NiI6ImM1YzI1NWMwNDk3ZmZjNDcyNGRjYjY0NjhhMmU2ZmU5NzcyYmRkMzBhZmFlZTA4MzcyYzQwZmJlOGI4NTVhZmQiLCJzaXplIjo5NTAyNzIsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJpbWFnZWZ2Iiwic2hhMjU2IjoiYTFhMWY3MWMyYWM1M2JkNTU1Y2QxYzUwYTgwZTAzYjQwZjE2N2NlZDc1ODdmNDFlMTFiOWFlMzZkN2U5YWFiMSIsInNpemUiOjYyOTk2NDgsInNvdXJjZV9kZXBlbmRlbnQiOnRydWV9LHsiY293X3NpemUiOjAsIm5hbWUiOiJpbml0X2Jvb3QiLCJzaGEyNTYiOiI5OWU5ZWExNDE3MWM3NDBlM2Y4MDFkNDE5NTIwMGUxYmM4ZDU2OTQ2ZDU2YjI4ZjE3YTgwMjBhNzY4NzdlYzliIiwic2l6ZSI6ODM4ODYwOCwic291cmNlX2RlcGVuZGVudCI6ZmFsc2V9LHsiY293X3NpemUiOjAsIm5hbWUiOiJ2ZW5kb3JfYm9vdCIsInNoYTI1NiI6ImY3YmQ2ZGExMzlkOTIxYmM5M2JjN2RiOWY4MmE2MWM0MmQ1NWJiYzgwYTRhOTAwZTA2YmNmMzE2MDg5NWIxOGIiLCJzaXplIjoxMDA2NjMyOTYsInNvdXJjZV9kZXBlbmRlbnQiOmZhbHNlfSx7ImNvd19zaXplIjowLCJuYW1lIjoiZHRibyIsInNoYTI1NiI6ImNmMWYzM2FkODNlYWYxNDE2OWRiODk3MWVmZWQxMmEyODg4N2UxNzc2ZTFjNGU2YjUxNGZjMGRmNDI3NGQ5YWMiLCJzaXplIjoyMDk3MTUyMCwic291cmNlX2RlcGVuZGVudCI6ZmFsc2V9LHsiY293X3NpemUiOjAsIm5hbWUiOiJ2bS1ib290c3lzIiwic2hhMjU2IjoiMDQwYjlkNWY1YzA5YWFhYzg0NDI2OTE5ZWViNmM2ZmFkYWJiNzU4ZDRkOGIyZTgxZDY4OGM1MzIzNDM1MGJlMCIsInNpemUiOjIwOTcxNTIwLCJzb3VyY2VfZGVwZW5kZW50IjpmYWxzZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6InZibWV0YSIsInNoYTI1NiI6IjUyY2ExMTMxM2IxMzgyNjgyMWE5NmEyN2IyNTI3MDU0ZjFmYjEyOWU4M2EzNWE0MzczNjViY2YzMTNlZTU1ZTYiLCJzaXplIjo4MTkyLCJzb3VyY2VfZGVwZW5kZW50IjpmYWxzZX0seyJjb3dfc2l6ZSI6MCwibmFtZSI6InZibWV0YV9zeXN0ZW0iLCJzaGEyNTYiOiJhZTE3MzNiYzBlNzM0NmU1ZGQwNWNmMzAyMmY5NTEyZmFlYTU2ODlmOTNlNWMxYWU5Nzc1YjMxYmFjODEzNmU2Iiwic2l6ZSI6NDA5Niwic291cmNlX2RlcGVuZGVudCI6ZmFsc2V9LHsiY293X3NpemUiOjAsIm5hbWUiOiJyZWNvdmVyeSIsInNoYTI1NiI6IjMxNzczMzc1MjQ2ZTE0OWQxYzY4ZTVkYjE2MjhmMWM0OGRiYTBhNjYwODVhNTFiMTU1OGQ4MDAyY2U0M2I3NWIiLCJzaXplIjoxMDQ4NTc2MDAsInNvdXJjZV9kZXBlbmRlbnQiOmZhbHNlfSx7ImNvd19zaXplIjowLCJuYW1lIjoiYm9vdCIsInNoYTI1NiI6IjA4NjM0OGE4YWUyYTRjMGE4MzZkZTE2ZWMwYWVlYjhjNDFhZmM4OWJkYTUzNjBkNDJkMjQ4YzE5MDBlMTU1MjAiLCJzaXplIjoxMDA2NjMyOTYsInNvdXJjZV9kZXBlbmRlbnQiOmZhbHNlfV0sInBheWxvYWRfcHJvcGVydGllcyI6eyJGSUxFX0hBU0giOiJ5VWJxeWR5RzR1RUpYQVduNHBkd055MWppcUFzOVEzVzZQb01mR1dnSHhjPSIsIkZJTEVfU0laRSI6IjI1NTM4MTQ5NCIsIk1FVEFEQVRBX0hBU0giOiJodjdka2hEZUk0eDhyMlFwZlVMcVhaNmZMZE9vUGsrQW5RWkg1bDhLZWF3PSIsIk1FVEFEQVRBX1NJWkUiOiIzMDc4NDYyMyJ9LCJyZXF1aXJlZF9zcGFjZSI6MTMwMTU2NjY2NzgsInNoYTI1NiI6ImM5NDZlYWM5ZGM4NmUyZTEwOTVjMDVhN2UyOTc3MDM3MmQ2MzhhYTAyY2Y1MGRkNmU4ZmEwYzdjNjVhMDFmMTciLCJzaGFyZWRfcGFydGl0aW9uc19leGNsdWRlZCI6WyJsb2dmcyIsInN0b3JzZWMiLCJ0b29sc2Z2Il0sInNpemUiOjI1NTM4MTQ5NCwidGVzdF9vbmx5IjpmYWxzZSwidGl0bGUiOiLns7vnu5/mm7TmlrAgMjAyNjExMjcuMSIsInRvX2Jhc2UiOiIyMDI2MTEyNy4xIiwidG9vbGNoYWluIjp7ImFyY2hpdmVfc2hhMjU2IjoiYmM4NTU1N2FhMGM1OWE3ZDBiNDhiODE3NTI1MDk0OGQ2N2IyZDBmMjkzYmQ3NGViOGQ1NzUzYmE0YWQ3NzgxZiIsImJyYW5jaCI6ImFvc3AtYW5kcm9pZC1sYXRlc3QtcmVsZWFzZSIsImJ1aWxkIjoiMTY2NDQwNDAiLCJmaWxlcyI6eyJiaW4vYnJvdGxpIjoiZDZhODVlZDdkMjU2MDU5NzM5NmQ3NGM3ZjYwZDVkOTZjMTFmYWNhNzRkZmM3YzcyMDY3NGM4MTE4MjY5YjU1NSIsImJpbi9kZWx0YV9nZW5lcmF0b3IiOiJlOTdmZGU0MGNlNzNlYWM4ZGI3ODBlYjY4M2U2N2JmMjlhY2M0M2ZmY2YwYzUyNGI4YjQwNjA2ZWM2ZGJkMDY4IiwiYmluL3NpbWcyaW1nIjoiYWQ4MTlmMzZiZWE1MjE2MjQ4MzM1YzM2NzBkMmQ2N2M3OGQ5YTRjNTg3ZTI2ZDdiMTMwMGMyYzNlYjJiZjk3YSJ9LCJzb3VyY2VfdXJsIjoiaHR0cHM6Ly9jaS5hbmRyb2lkLmNvbS9idWlsZHMvc3VibWl0dGVkLzE2NjQ0MDQwL2Fvc3BfY2ZfeDg2XzY0X29ubHlfcGhvbmUtdXNlcmRlYnVnL2xhdGVzdC9vdGF0b29scy56aXAiLCJ0YXJnZXQiOiJhb3NwX2NmX3g4Nl82NF9vbmx5X3Bob25lLXVzZXJkZWJ1ZyJ9LCJ0eXBlIjoiZGVsdGEiLCJ2YWJjIjp7ImNvbXByZXNzaW9uIjoiZ3oiLCJjb3dfdmVyc2lvbiI6MiwiZGV2aWNlX2FjY2VwdGFuY2UiOnsiY29tcHJlc3Npb24iOiJneiIsImNvd192ZXJzaW9uIjoyLCJkZXZpY2UiOiJob3VqaSIsImV2aWRlbmNlIjoiMjAyNi0xMS0xOCBob3VqaSAyMDI2MTExNy4x4oaSMjAyNjExMTguMe+8mk9UQSDlhpnlhaXlkI7ku6UgQ29sb3JPUyDljp/niYggaW5pdF9ib290IOWQr+WKqCBCIOanve+8jOWQr+WKqOaIkOWKn++8jOW/q+eFp+WQiOW5tiAxMDAl77yMbWVyZ2Vfc3RhdHVzPTDjgILlhoXnva7lkIzkuIAgaW5pdF9ib290IOeahOmHjeW7uuWMheW3sumAmui/h+emu+e6v+WbnuaUvuOAgiIsInZhYmNfdmVyaWZpZWQiOnRydWUsInhvciI6dHJ1ZX0sInhvciI6dHJ1ZX0sInZlcnNpb24iOiIyMDI2MTEyNy4xIn0K",
+      "signature": "q+KmuFiX68iTSXEhMZ36hE2iKPSNu/nYyKe6e7qVSVIq2FsE+T9cj7rdT38VMmB33Nu3gHjpLbFrCd9eyjsimczq/6lY8QTZK3+2K+CHvOIli4Q8TDFLqs5hV1rUS1DpAP8e1CRY0r6U2V36kI/NhiyQ7xVeT8jELGMsXMfyt+2z6SsylF2x5bZgMw7efEOCampx1Jf7OhEf/vx0v5lMO3H/psibBfNoTbXlfDVwRBKTTDuVA7wtsLh72kBnUo4tLzndn3plsCUY1YGw+jAjbEi5Seg10fFc4oNFa86dYRJeJ7EohByyj0pn7WIyEn/xcQt0RnLvAmapNi/jB3qqDAehBOX2AjzDEqE6lR1rQXmys8c5b2IjWDmTAA0zDzmV8rm7VwD0+aegoIjiwXDOAOTExoxWJEElmdCZ/DG/YY7ycWATjjocisSjkhkgd5xmGyqZHkGZU88tQtaNw8ql6Qs8H/ceWCgqPiQUj+lwX/f/5uOJJDLw3FxRClFj5ajW4wMh/kOWNin2EBF0EMfLtsDFJYNjHbWWy2Ag534oxAWT9isdQ/3f+EJQTXPgpBgbe6uRCCC3kzcYKgkVIKZD9+OQBNEQaLprNLnEFISalLiC2zLCdC7IZ7H5yJNqOb6mwZF5yMmYUna02ntSvNb03B/wvO/KUsJYbsQUZt7E+4s="
+    }
+  ],
+  "wrion_settings": {
+    "version": "1.1.1",
+    "version_code": 111,
+    "date": "2026-11-16",
     "notes": [
-        "Super 扩容不再自动刷入包内 Recovery，改为使用手机当前的 Recovery，并检测是否有 root 权限",
-        "新增：扩容页可选择第三方 Recovery 镜像（.img），由工具自动刷入并校验 root 权限（适用于 ColorOS 17 等自带 Recovery 无 root 的机型）"
+      "测试附加设置自动更新：检查、通知与应用内安装"
     ],
-    "download_url": "https://flash.wwrrj.cn/downloads/WrionFlashTool-2.3.1.exe",
-    "download_label": "官网直链",
+    "apk_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
+    "download_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
     "min_version": "",
-    "files": [
-        {
-            "name": "WrionFlashTool.exe",
-            "label": "Windows x64",
-            "sha256": "f2dfb24c02bb6ab5d5784165dc11d2afd738580885115527d3f296479b9662d0"
-        }
-    ],
-    "wrion_ota": [],
-    "wrion_settings": {
-        "version": "1.1.1",
-        "version_code": 111,
-        "date": "2026-11-16",
-        "notes": [
-            "测试附加设置自动更新：检查、通知与应用内安装"
-        ],
-        "apk_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
-        "download_url": "https://flash.wwrrj.cn/wrion-settings/WrionSettings-1.1.1.apk",
-        "min_version": "",
-        "size": 1592998,
-        "sha256": "7d5897f0c0b8f3974993afdaa71b7eef1f941d36282075649503ed67ddcde4b9"
+    "size": 1592998,
+    "sha256": "7d5897f0c0b8f3974993afdaa71b7eef1f941d36282075649503ed67ddcde4b9"
+  },
+  "wrion_patches": [
+    {
+      "id": "houji-20261117.1-p24",
+      "device": "houji",
+      "version": "2026-11-19-patch",
+      "seq": 24,
+      "base": [
+        "20261117.1"
+      ],
+      "title": "修复充电增强开启后温度锁定 50℃，并保留此前修复",
+      "notes": [
+        "修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题（从相机服务修复，不再按应用逐个处理）。",
+        "修复支付宝指纹支付提示“系统指纹异常”、无法开通的问题。",
+        "修复安装补丁并重启后更新说明丢失的问题。",
+        "补丁记录新增：可查看多个版本的更新说明，可卸载当前补丁或取消待安装的补丁（卸载后重启生效）。",
+        "恢复全景息屏与灵感接续选项。",
+        "恢复息屏时单击显示指纹提示圈。",
+        "修复徕卡相机在 0.6x、3.2x、5x 及更高倍率拍照时自动退出的问题。",
+        "修复运营商视频通话打出去变成普通电话的问题。",
+        "修复游戏中声音破音、呲呲声的问题（关闭与本机不兼容的游戏音效）。",
+        "修复更换小米官方扩容电池后充电缓慢（约 8 W）的问题。",
+        "关闭息屏显示时，熄屏直接按指纹即可亮屏解锁。",
+        "修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题（同时缩短开机时间）。",
+        "修复附加设置“充电增强”开启后电池温度显示固定 50℃、充电功率被大幅限制的问题。"
+      ],
+      "url": "https://flash.wwrrj.cn/wrion-patches/houji-20261117.1-p24.zip",
+      "size": 212516647,
+      "sha256": "53c10c0ab75d32fe7c052b3e8fcd124a0555159cf2e0781e3516b0e62c4262c5"
     },
-    "wrion_patches": [
-        {
-            "id": "houji-20261117.1-p24",
-            "device": "houji",
-            "version": "2026-11-19-patch",
-            "seq": 24,
-            "base": [
-                "20261117.1"
-            ],
-            "title": "修复充电增强开启后温度锁定 50℃，并保留此前修复",
-            "notes": [
-                "修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题（从相机服务修复，不再按应用逐个处理）。",
-                "修复支付宝指纹支付提示“系统指纹异常”、无法开通的问题。",
-                "修复安装补丁并重启后更新说明丢失的问题。",
-                "补丁记录新增：可查看多个版本的更新说明，可卸载当前补丁或取消待安装的补丁（卸载后重启生效）。",
-                "恢复全景息屏与灵感接续选项。",
-                "恢复息屏时单击显示指纹提示圈。",
-                "修复徕卡相机在 0.6x、3.2x、5x 及更高倍率拍照时自动退出的问题。",
-                "修复运营商视频通话打出去变成普通电话的问题。",
-                "修复游戏中声音破音、呲呲声的问题（关闭与本机不兼容的游戏音效）。",
-                "修复更换小米官方扩容电池后充电缓慢（约 8 W）的问题。",
-                "关闭息屏显示时，熄屏直接按指纹即可亮屏解锁。",
-                "修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题（同时缩短开机时间）。",
-                "修复附加设置“充电增强”开启后电池温度显示固定 50℃、充电功率被大幅限制的问题。"
-            ],
-            "url": "https://flash.wwrrj.cn/wrion-patches/houji-20261117.1-p24.zip",
-            "size": 212516647,
-            "sha256": "53c10c0ab75d32fe7c052b3e8fcd124a0555159cf2e0781e3516b0e62c4262c5"
-        },
-        {
-            "id": "shennong-20261118.1-p4",
-            "device": "shennong",
-            "version": "2026-11-19-patch",
-            "seq": 4,
-            "base": [
-                "20261118.1"
-            ],
-            "title": "修复扫一扫卡顿、隐私空间关屏与充电增强，并保留此前修复",
-            "notes": [
-                "恢复息屏单击显示指纹圈。",
-                "熄屏或息屏显示（AOD）时，按指纹区即可亮屏解锁。",
-                "更新前摄挖孔遮罩与顶部安全区。",
-                "竖屏状态栏高度调整到 147 px。",
-                "修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题。",
-                "修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题（同时缩短开机时间）。",
-                "修复附加设置“充电增强”开启后电池温度显示固定 50℃、充电功率被大幅限制的问题。"
-            ],
-            "url": "https://flash.wwrrj.cn/wrion-patches/shennong-20261118.1-p4.zip",
-            "size": 17850459,
-            "sha256": "f708c1ee19b918bda08a9ada724ac05b0fcae3dd9c96f1b5cc67588a516289c7"
-        }
-    ]
+    {
+      "id": "shennong-20261118.1-p4",
+      "device": "shennong",
+      "version": "2026-11-19-patch",
+      "seq": 4,
+      "base": [
+        "20261118.1"
+      ],
+      "title": "修复扫一扫卡顿、隐私空间关屏与充电增强，并保留此前修复",
+      "notes": [
+        "恢复息屏单击显示指纹圈。",
+        "熄屏或息屏显示（AOD）时，按指纹区即可亮屏解锁。",
+        "更新前摄挖孔遮罩与顶部安全区。",
+        "竖屏状态栏高度调整到 147 px。",
+        "修复微信、QQ、支付宝等扫一扫打开要卡 10 秒的问题。",
+        "修复隐私空间打开隐藏应用后，关屏再亮屏应用仍在前台的问题（同时缩短开机时间）。",
+        "修复附加设置“充电增强”开启后电池温度显示固定 50℃、充电功率被大幅限制的问题。"
+      ],
+      "url": "https://flash.wwrrj.cn/wrion-patches/shennong-20261118.1-p4.zip",
+      "size": 17850459,
+      "sha256": "f708c1ee19b918bda08a9ada724ac05b0fcae3dd9c96f1b5cc67588a516289c7"
+    }
+  ]
 }

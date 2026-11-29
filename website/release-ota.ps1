@@ -6,7 +6,10 @@ param(
     [string]$WrionOta = "$PSScriptRoot\..\..\WrionSettings\native\wrion-patch\target\release\wrion-ota.exe",
     [string]$Website = $PSScriptRoot,
     [switch]$OfflinePreview,
-    [switch]$AllowTestEntry
+    [switch]$AllowTestEntry,
+    # 同一 from/to 换成重新生成的 payload（例如改为整块写入某些分区）。只在新旧描述符
+    # 写入后的分区内容（名称、大小、目标哈希）完全一致时放行，内容不同必须换基线号。
+    [switch]$ReplaceSameTarget
 )
 $ErrorActionPreference = "Stop"
 $Website = [IO.Path]::GetFullPath($Website)
@@ -40,9 +43,23 @@ if (-not $OfflinePreview) {
     $Handler.AllowAutoRedirect = $false
     $Client = [Net.Http.HttpClient]::new($Handler)
     try {
-        $Request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Url)
-        $Request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new(0, 23)
-        $Response = $Client.Send($Request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+        # 与附加设置的下载逻辑一致：手动跟随最多 5 次 HTTPS 跳转（123 云盘等直链会 302 到下载节点）。
+        $Next = $Url
+        $Response = $null
+        for ($Hop = 0; $Hop -le 5; $Hop++) {
+            if ($Next.Scheme -ne "https" -or $Next.UserInfo) { throw "payload 跳转地址必须是不含凭据的 HTTPS：$Next" }
+            $Request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Next)
+            $Request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new(0, 23)
+            $Request.Headers.UserAgent.ParseAdd("WrionSettings/release-check")
+            $Response = $Client.Send($Request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+            if ([int]$Response.StatusCode -notin 301, 302, 303, 307, 308) { break }
+            $Location = $Response.Headers.Location
+            $Response.Dispose(); $Request.Dispose(); $Response = $null
+            if (-not $Location) { throw "payload 跳转缺少 Location" }
+            $Next = if ($Location.IsAbsoluteUri) { $Location } else { [uri]::new($Next, $Location) }
+        }
+        if (-not $Response) { throw "payload 下载跳转超过 5 次" }
+        if ($Next -ne $Url) { Write-Host "payload 经跳转到达：$($Next.Host)" }
         try {
             if ([int]$Response.StatusCode -ne 206) { throw "对象存储必须支持 Range（期望 206）" }
             $Range = $Response.Content.Headers.ContentRange
@@ -90,7 +107,13 @@ foreach ($Old in $Entries) {
             throw "禁止渠道目标基线倒退"
         }
         if ($Old.to_base -eq $Entry.to_base -and $Old.sha256 -ne $Entry.sha256) {
-            throw "同一 from/to 基线不能换成不同 payload"
+            if (-not $ReplaceSameTarget) { throw "同一 from/to 基线不能换成不同 payload（确认目标内容相同后可加 -ReplaceSameTarget）" }
+            $OldRelease = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Old.descriptor)) | ConvertFrom-Json -AsHashtable
+            $Targets = { param($R) ($R.partitions | Sort-Object { $_.name } | ForEach-Object { "$($_.name)|$($_.size)|$($_.sha256)" }) -join "`n" }
+            if ((& $Targets $OldRelease) -ne (& $Targets $Release)) {
+                throw "新旧 payload 写入后的分区内容不同，不能沿用同一目标基线号"
+            }
+            Write-Host "同一 from/to 替换 payload：$($Old.sha256.Substring(0,12)) -> $($Entry.sha256.Substring(0,12))（目标分区内容一致）"
         }
     }
 }
