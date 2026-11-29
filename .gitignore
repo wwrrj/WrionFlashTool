@@ -33,3 +33,7 @@ website/app/
 
 # Wrion 附加设置安装包，由 website/release-settings.ps1 生成后随网站部署
 website/wrion-settings/
+
+# 发布用补丁包与本地备份，不进仓库
+website/wrion-patches/
+website/*.bak-*
