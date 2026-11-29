@@ -13,8 +13,23 @@ pub struct ImageOp {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DynamicPartition {
     pub name: String,
+    /// 刷机包里该分区文件的字节数：`format = "dat"` 时是 `<name>.new.dat`，`"img"` 时是 `<name>.img`
     pub dat_bytes: u64,
     pub pad_to_bytes: Option<u64>,
+    /// true：`images/super/<name>.img` 原始镜像（测试用，免去打包成 DAT）；false：`<name>.new.dat` + `transfer.list`
+    #[serde(default)]
+    pub raw_image: bool,
+}
+
+impl DynamicPartition {
+    /// 刷机包里该分区的数据文件
+    pub fn data_file(&self, super_dir: &Path) -> PathBuf {
+        if self.raw_image {
+            super_dir.join(format!("{}.img", self.name))
+        } else {
+            super_dir.join(format!("{}.new.dat", self.name))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -152,21 +167,27 @@ impl FlashProfile {
 
 pub const DEFAULT_PROFILE_REL: &str = "META-INF/com/android/flash_profile.toml";
 
-/// 内置扩容默认值：(机型代号, super 目标字节数)。
-/// 这些机型的 super / userdata 都是 /dev/block/sda 的第 32 / 33 分区（与 [expansion] 的默认值一致），
-/// 刷机包没有写 [expansion] 时也提供扩容到 16 GiB。
-const BUILTIN_EXPANSION: &[(&str, u64)] = &[
-    ("houji", 16 * 1024 * 1024 * 1024),
-    ("houjiin", 16 * 1024 * 1024 * 1024),
-    ("shennong", 16 * 1024 * 1024 * 1024),
-    ("shennongpro", 16 * 1024 * 1024 * 1024),
+/// 内置扩容默认值：(机型代号, super 目标字节数, super 分区号, userdata 分区号)，分区都在 /dev/block/sda。
+/// 刷机包没有写 [expansion] 时也提供扩容到 16 GiB；包里写了的以包为准。
+/// - 小米 14 / 14 Pro（houji、shennong）：super 32、userdata 33
+/// - 小米 15 Pro（haotian）：super 33、userdata 34（2026-11-23 真机 sgdisk 只读核对，扇区 4096，userdata 是最后一个分区）
+const BUILTIN_EXPANSION: &[(&str, u64, u32, u32)] = &[
+    ("houji", 16 * 1024 * 1024 * 1024, 32, 33),
+    ("houjiin", 16 * 1024 * 1024 * 1024, 32, 33),
+    ("shennong", 16 * 1024 * 1024 * 1024, 32, 33),
+    ("shennongpro", 16 * 1024 * 1024 * 1024, 32, 33),
+    ("haotian", 16 * 1024 * 1024 * 1024, 33, 34),
 ];
 
-fn builtin_expansion_target(codenames: &[String]) -> Option<u64> {
+fn builtin_expansion(codenames: &[String]) -> Option<(u64, u32, u32)> {
     BUILTIN_EXPANSION
         .iter()
-        .find(|(name, _)| codenames.iter().any(|c| c == name))
-        .map(|(_, target)| *target)
+        .find(|(name, ..)| codenames.iter().any(|c| c == name))
+        .map(|(_, target, super_part, userdata_part)| (*target, *super_part, *userdata_part))
+}
+
+fn builtin_expansion_target(codenames: &[String]) -> Option<u64> {
+    builtin_expansion(codenames).map(|(target, ..)| target)
 }
 
 fn validate_name(value: &str, ctx: &str) -> Result<String> {
@@ -490,10 +511,16 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
                     bail!("dynamic.partitions[{}].pad_to_bytes 不能小于 dat_bytes", i);
                 }
             }
+            let raw_image = match tbl.get("format").and_then(|v| v.as_str()).map(str::trim) {
+                None | Some("dat") => false,
+                Some("img") => true,
+                Some(other) => bail!("dynamic.partitions[{}].format 只能是 dat 或 img：{:?}", i, other),
+            };
             dynamic_partitions.push(DynamicPartition {
                 name,
                 dat_bytes: dat_bytes as u64,
                 pad_to_bytes,
+                raw_image,
             });
         }
     }
@@ -567,8 +594,11 @@ pub fn load_profile(rom_root: &Path, profile_path: &Path) -> Result<FlashProfile
                 "[expansion].disk",
             )?;
 
-            let super_part = exp_tbl.get("super_part").and_then(|v| v.as_integer()).unwrap_or(32) as u32;
-            let userdata_part = exp_tbl.get("userdata_part").and_then(|v| v.as_integer()).unwrap_or(33) as u32;
+            let (default_super_part, default_userdata_part) = builtin_expansion(&exp_codes)
+                .or_else(|| builtin_expansion(&codenames))
+                .map_or((32, 33), |(_, s, u)| (s, u));
+            let super_part = exp_tbl.get("super_part").and_then(|v| v.as_integer()).unwrap_or(default_super_part as i64) as u32;
+            let userdata_part = exp_tbl.get("userdata_part").and_then(|v| v.as_integer()).unwrap_or(default_userdata_part as i64) as u32;
             if super_part == 0 || userdata_part == 0 || super_part == userdata_part {
                 bail!("[expansion] 分区号必须为不同的正整数");
             }
