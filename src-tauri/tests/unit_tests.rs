@@ -60,6 +60,56 @@ fn test_config_load_and_fields() {
 }
 
 #[test]
+fn test_config_haotian_builtin_expansion_partitions() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let profile_p = root.join("flash_profile.toml");
+    // 小米 15 Pro 没写 [expansion] 时用内置分区号 33/34，而不是 14 系列的 32/33
+    let content = TEST_PROFILE.replace("codenames = [\"shennong\"]", "codenames = [\"haotian\", \"pma110\"]");
+    std::fs::write(&profile_p, content).unwrap();
+    let exp = load_profile(root, &profile_p).unwrap().expansion.expect("haotian 应内置扩容");
+    assert_eq!(exp.target_bytes, 16 * 1024 * 1024 * 1024);
+    assert_eq!((exp.super_part, exp.userdata_part), (33, 34));
+}
+
+#[test]
+fn test_config_dynamic_partition_img_format() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let profile_p = root.join("flash_profile.toml");
+    let content = TEST_PROFILE.replace(
+        "partitions = []\n",
+        "partitions = [{ name = \"system\", format = \"img\", dat_bytes = 4096 }, { name = \"odm\", dat_bytes = 8192 }]\n",
+    );
+    std::fs::write(&profile_p, content).unwrap();
+    let profile = load_profile(root, &profile_p).unwrap();
+    let parts = &profile.dynamic_partitions;
+    assert!(parts[0].raw_image);
+    assert!(parts[0].data_file(&profile.super_dir).ends_with("system.img"));
+    assert!(!parts[1].raw_image);
+    assert!(parts[1].data_file(&profile.super_dir).ends_with("odm.new.dat"));
+
+    let bad = TEST_PROFILE.replace(
+        "partitions = []\n",
+        "partitions = [{ name = \"system\", format = \"zip\", dat_bytes = 1 }]\n",
+    );
+    std::fs::write(&profile_p, bad).unwrap();
+    assert!(load_profile(root, &profile_p).is_err());
+}
+
+#[test]
+#[ignore = "需要本机的 haotian 测试包目录"]
+fn haotian_local_img_package_validates() {
+    let root = std::path::Path::new(r"E:\123pan\Downloads\Xiaomi15Pro_MiApps_ColorOS_16.0.10.501_PMA110-Beta3_updated");
+    let profile = load_profile(root, &root.join("META-INF/com/android/flash_profile.toml")).unwrap();
+    assert_eq!(profile.dynamic_partitions.len(), 8);
+    assert!(profile.dynamic_partitions.iter().all(|p| p.raw_image));
+    let exp = profile.expansion.clone().unwrap();
+    assert_eq!((exp.super_part, exp.userdata_part), (33, 34));
+    wrion_flash_tool_lib::package::validate_package(&profile, false).unwrap();
+}
+
+#[test]
 fn test_config_builtin_expansion_and_id_defaults() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -782,4 +832,46 @@ fn test_process_runner_streams_lines_and_stops_waiting() {
     .unwrap();
     assert_eq!(res.code, TIMEOUT_CODE);
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn detects_broken_windows_exe() {
+    use wrion_flash_tool_lib::package::is_valid_windows_exe;
+    let dir = tempdir().unwrap();
+    let empty = dir.path().join("empty.exe");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(!is_valid_windows_exe(&empty));
+    let garbage = dir.path().join("garbage.exe");
+    std::fs::write(&garbage, vec![0u8; 4096]).unwrap();
+    assert!(!is_valid_windows_exe(&garbage));
+    assert!(!is_valid_windows_exe(&dir.path().join("missing.exe")));
+    #[cfg(windows)]
+    {
+        let real = std::env::current_exe().unwrap();
+        assert!(is_valid_windows_exe(&real));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn converts_chinese_paths_to_ascii_when_possible() {
+    use wrion_flash_tool_lib::device::ascii_path_arg;
+    let dir = tempdir().unwrap();
+    let cn = dir.path().join("小米14 刷机");
+    std::fs::create_dir_all(&cn).unwrap();
+    let file = cn.join("a.img");
+    std::fs::write(&file, b"x").unwrap();
+    // 非路径参数原样保留
+    assert_eq!(ascii_path_arg("flash"), "flash");
+    assert_eq!(ascii_path_arg("/tmp/wrion-gpt-before.bin"), "/tmp/wrion-gpt-before.bin");
+    for p in [file.clone(), cn.join("out.img")] {
+        let converted = ascii_path_arg(&p.display().to_string());
+        // 卷上关闭 8.3 短名时保持原路径；否则结果只含 ASCII 且指向同一位置
+        if converted.is_ascii() {
+            let back = std::path::Path::new(&converted);
+            assert_eq!(back.parent().unwrap().canonicalize().unwrap(), cn.canonicalize().unwrap());
+        } else {
+            assert_eq!(converted, p.display().to_string());
+        }
+    }
 }

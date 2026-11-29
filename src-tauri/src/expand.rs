@@ -184,6 +184,58 @@ impl ExpandSession {
         }
     }
 
+    /// 手机上可写的临时目录。2.3.1 起使用手机现有的第三方 Recovery，
+    /// 不是每个 Recovery 的 /tmp 都存在且可写，依次尝试几个目录。
+    fn remote_tmp_dir(&self) -> String {
+        for dir in ["/tmp", "/dev", "/data/local/tmp", "/sdcard"] {
+            let probe = format!(
+                "mkdir -p {d} 2>/dev/null; echo x > {d}/.wrion-w 2>/dev/null && rm -f {d}/.wrion-w && echo WRITABLE",
+                d = dir
+            );
+            if self.adb_shell(&probe, true).map(|o| o.contains("WRITABLE")).unwrap_or(false) {
+                if dir != "/tmp" {
+                    self.logger.write(&format!("手机上的 /tmp 不可写，临时文件改放到 {}", dir));
+                }
+                return dir.to_string();
+            }
+        }
+        "/tmp".to_string()
+    }
+
+    /// 用 sgdisk 导出 GPT 到手机上的 `remote`，并确认文件真的生成了。
+    ///
+    /// 有的 Recovery 的 adbd 不回传命令的退出码，sgdisk 失败时 `adb shell` 依然返回 0，
+    /// 之后 pull 就会报找不到文件。这里直接检查文件；设备自带的 sgdisk 导不出来时换内置 sgdisk 再试。
+    fn export_gpt(&mut self, remote: &str, disk: &str) -> Result<()> {
+        let mut last_output = String::new();
+        for attempt in 0..2 {
+            let _ = self.adb_shell(&format!("rm -f {}", remote), true);
+            let out = self
+                .adb_shell(&format!("{} --backup={} {} 2>&1; echo WRION_RC=$?", self.sgdisk_cmd, remote, disk), true)
+                .unwrap_or_else(|e| e.to_string());
+            self.logger.write(&format!("sgdisk --backup 输出：{}", out.trim()));
+            let exists = self
+                .adb_shell(&format!("[ -s {} ] && echo GPT_EXPORTED", remote), true)
+                .map(|o| o.contains("GPT_EXPORTED"))
+                .unwrap_or(false);
+            if exists {
+                return Ok(());
+            }
+            last_output = out;
+            if attempt == 0 && self.sgdisk_cmd == "sgdisk" {
+                self.logger.write("设备自带 sgdisk 没有导出 GPT，改用工具内置 sgdisk 重试");
+                self.init_sgdisk_with(true)?;
+            } else {
+                break;
+            }
+        }
+        bail!(
+            "导出 GPT 备份失败：手机上没有生成 {}。sgdisk 输出：{}\n已停止扩容，分区没有被修改。",
+            remote,
+            last_output.trim()
+        )
+    }
+
     pub fn fb_run(&self, args: &[&str], allow_fail: bool) -> Result<String> {
         let mut full_args = Vec::with_capacity(args.len() + 2);
         if args.first().copied() != Some("devices") {
@@ -415,6 +467,14 @@ impl ExpandSession {
             dir
         };
 
+        // 默认放在 /tmp 下；这个 Recovery 的 /tmp 不可写时换到可写的临时目录
+        // （/sdcard 通常不能执行程序，不用它放 sgdisk）
+        if let Some(rest) = self.cfg.remote_sgdisk_dir.strip_prefix("/tmp/") {
+            let tmp = self.remote_tmp_dir();
+            if tmp != "/tmp" && tmp != "/sdcard" {
+                self.cfg.remote_sgdisk_dir = format!("{}/{}", tmp, rest);
+            }
+        }
         self.logger.write(&format!(
             "正在推送 sgdisk 到设备：{}",
             self.cfg.remote_sgdisk_dir
@@ -593,12 +653,12 @@ impl ExpandSession {
     }
 
     /// 导出 GPT 并打包成 zip 备份，校验通过后才返回；任何一步失败都会中止扩容。
-    pub fn create_backup(&self, plan: &ExpandPlan) -> Result<PathBuf> {
+    pub fn create_backup(&mut self, plan: &ExpandPlan) -> Result<PathBuf> {
         let now = Local::now();
         let dev_name = if self.device.is_empty() {
-            "unknown-device"
+            "unknown-device".to_string()
         } else {
-            &self.device
+            self.device.clone()
         };
         let zip_path = self.cfg.backup_dir.join(format!(
             "{}-super-expand-{}.zip",
@@ -613,20 +673,16 @@ impl ExpandSession {
 
         self.mark("备份分区表");
         self.logger.write("正在导出 GPT 分区表…");
-        let remote_gpt = "/tmp/wrion-gpt-before.bin";
-        self.adb_shell(
-            &format!(
-                "{cmd} --backup={remote} {disk}",
-                cmd = self.sgdisk_cmd,
-                remote = remote_gpt,
-                disk = plan.disk
-            ),
-            false,
-        )?;
-        self.adb_run(&["pull", remote_gpt, &local_gpt.display().to_string()], false)?;
+        let remote_gpt = format!("{}/wrion-gpt-before.bin", self.remote_tmp_dir());
+        self.export_gpt(&remote_gpt, &plan.disk)?;
+        let pull = self.adb_run(&["pull", &remote_gpt, &local_gpt.display().to_string()], false)?;
         let _ = self.adb_shell(&format!("rm -f {}", remote_gpt), true);
-        let gpt = std::fs::read(&local_gpt)
-            .map_err(|e| anyhow!("读取导出的 GPT 失败：{}，已停止扩容", e))?;
+        let gpt = std::fs::read(&local_gpt).map_err(|e| {
+            anyhow!("从手机取回 GPT 备份失败：{:?} 没有生成（{}）。adb 输出：{}\n已停止扩容，分区没有被修改。", local_gpt, e, pull.trim())
+        })?;
+        if gpt.is_empty() {
+            bail!("取回的 GPT 备份是空文件，已停止扩容，分区没有被修改。");
+        }
 
         let plan_content = format!(
             "disk={}\ndevice={}\ncreated={}\nsector_bytes={}\ntarget_bytes={}\ntarget_sectors={}\nsuper_old={}-{}\nsuper_new={}-{}\nuserdata_old={}-{}\nuserdata_new={}-{}\n",
@@ -759,9 +815,15 @@ impl ExpandSession {
         std::fs::create_dir_all(&self.profile.work_dir)?;
         std::fs::write(&local_gpt, &contents.gpt)?;
 
-        let remote_gpt = "/tmp/wrion-gpt-restore.bin";
-        self.adb_run(&["push", &local_gpt.display().to_string(), remote_gpt], false)?;
+        let remote_gpt = format!("{}/wrion-gpt-restore.bin", self.remote_tmp_dir());
+        self.adb_run(&["push", &local_gpt.display().to_string(), &remote_gpt], false)?;
         let _ = std::fs::remove_file(&local_gpt);
+        let size = self
+            .adb_shell(&format!("wc -c < {}", remote_gpt), true)
+            .unwrap_or_default();
+        if size.trim().parse::<usize>().ok() != Some(contents.gpt.len()) {
+            bail!("GPT 备份没有完整推送到手机（{}，手机上大小 {:?}），已停止恢复，分区没有被修改。", remote_gpt, size.trim());
+        }
 
         self.mark("写入官方分区表");
         self.logger.write("正在通过 sgdisk 恢复官方 GPT…");

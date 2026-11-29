@@ -143,6 +143,19 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   );
   const errorBox = error && <pre className="error-text">{error}</pre>;
   const back = <button className="btn" onClick={() => onExit(false)}><ArrowLeft size={15} /> 返回刷机</button>;
+  // 扩容和恢复都需要带 root 的 Recovery：手机刷回官方包后 Recovery 往往变成官方的，恢复页也要能刷入
+  const recoveryCard = (
+    <section className="card">
+      <div className="card-title">第三方 Recovery</div>
+      <p className="muted">{tab === 'expand' ? '扩容' : '恢复分区表'}需要手机装有<b>带 root 权限的第三方 Recovery</b>（如 TWRP）。如果手机现在是官方 Recovery，请选择第三方 Recovery 镜像（.img），工具会帮你刷入。刷入只替换 Recovery，不会清除数据；手机需已解锁 Bootloader。已经装有第三方 Recovery 的不需要这一步，工具也不会自动替换它。</p>
+      {recImage && <code className="mono guard-path">{recImage}</code>}
+      {recNotice && <div className="callout info"><CheckCircle2 size={16} /><span>{recNotice}</span></div>}
+      <div className="inline-actions">
+        <button className="btn" onClick={() => void pickFile('Recovery 镜像', ['img']).then((p) => { if (p) { setRecImage(p); setRecNotice(null); } })}><FileArchive size={15} /> 选择 Recovery 镜像</button>
+        <button className="btn" disabled={!recImage} onClick={() => void flashRecovery()}><HardDrive size={15} /> 刷入所选 Recovery</button>
+      </div>
+    </section>
+  );
 
   // ---------- 执行中：实时进度 ----------
   if (busy) {
@@ -225,16 +238,7 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
       >
         {tabs}
         <div className="callout danger"><TriangleAlert size={16} /><span>扩容会重新划分手机的 GPT 分区表，<b>手机里的全部数据都会被清空</b>。开始前会自动备份分区表并压缩保存。</span></div>
-        <section className="card">
-          <div className="card-title">第三方 Recovery</div>
-          <p className="muted">扩容需要手机装有<b>带 root 权限的第三方 Recovery</b>（如 TWRP）。如果手机现在是官方 Recovery，请选择第三方 Recovery 镜像（.img），工具会帮你刷入。刷入只替换 Recovery，不会清除数据；手机需已解锁 Bootloader。已经装有第三方 Recovery 的不需要这一步，工具也不会自动替换它。</p>
-          {recImage && <code className="mono guard-path">{recImage}</code>}
-          {recNotice && <div className="callout info"><CheckCircle2 size={16} /><span>{recNotice}</span></div>}
-          <div className="inline-actions">
-            <button className="btn" onClick={() => void pickFile('Recovery 镜像', ['img']).then((p) => { if (p) { setRecImage(p); setRecNotice(null); } })}><FileArchive size={15} /> 选择 Recovery 镜像</button>
-            <button className="btn" disabled={!recImage} onClick={() => void flashRecovery()}><HardDrive size={15} /> 刷入所选 Recovery</button>
-          </div>
-        </section>
+        {recoveryCard}
         <section className="card">
           <div className="card-title">流程</div>
           <ol className="steps compact">
@@ -303,6 +307,7 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
         <button className="btn" onClick={() => void pickFile('GPT 备份', ['zip']).then(addBackup)} disabled={inspecting}><FileArchive size={15} /> 选择备份压缩包</button>
         <button className="link-btn" onClick={() => void pickFolder().then(addBackup)} disabled={inspecting}><Folder size={14} /> 旧版备份文件夹</button>
       </div>
+      {recoveryCard}
       {errorBox}
     </PageFrame>
   );
