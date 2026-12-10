@@ -111,7 +111,43 @@ fn pad_image_file(src: &Path, work_dir: &Path, target: u64) -> Result<PathBuf> {
     Ok(out)
 }
 
-pub fn flash_mi_ext_image(session: &DeviceSession, image: &Path, work_dir: &Path) -> Result<()> {
+/// fastbootd 报告的当前槽位，统一成 "a" / "b"；读不到或不是 A/B 时为 None。
+pub fn normalize_slot(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(|s| s.trim().trim_start_matches('_').to_ascii_lowercase()) {
+        Some(s) if s == "a" => Some("a"),
+        Some(s) if s == "b" => Some("b"),
+        _ => None,
+    }
+}
+
+/// 要写入的 mi_ext 分区与是否必须成功。
+///
+/// 授权只看开机槽位的 mi_ext：当前槽位排第一且必须成功；另一个槽位尽量写上，
+/// 失败只警告。读不到当前槽位时两个都必须成功，保证无论从哪个槽位开机都带 ID。
+pub fn id_flash_targets(current_slot: Option<&str>) -> Vec<(&'static str, bool)> {
+    match normalize_slot(current_slot) {
+        Some("a") => vec![("mi_ext_a", true), ("mi_ext_b", false)],
+        Some("b") => vec![("mi_ext_b", true), ("mi_ext_a", false)],
+        _ => vec![("mi_ext_a", true), ("mi_ext_b", true)],
+    }
+}
+
+/// fastbootd 拒绝改动态分区时，系统更新的快照还没合并完是最常见的原因。
+fn flash_failure_hint(text: &str) -> &'static str {
+    let lowered = text.to_lowercase();
+    if lowered.contains("snapshot") || lowered.contains("merge") {
+        "\n提示：系统更新还没有合并完成。请先正常开机，等几分钟让更新合并完，再重新刷入 ID 补丁。"
+    } else {
+        ""
+    }
+}
+
+pub fn flash_mi_ext_image(
+    session: &DeviceSession,
+    image: &Path,
+    work_dir: &Path,
+    current_slot: Option<&str>,
+) -> Result<()> {
     if !image.is_file() {
         bail!("ID 镜像不存在：{:?}", image);
     }
@@ -132,50 +168,75 @@ pub fn flash_mi_ext_image(session: &DeviceSession, image: &Path, work_dir: &Path
         size
     ));
 
-    for part in &["mi_ext_a", "mi_ext_b"] {
-        recreate_logical_partition(session, part, size)?;
-        let p_str = flash_path.display().to_string();
-        let res = session.run_fastboot(
-            &["flash", part, &p_str],
-            Some(&format!("刷入 {}", part)),
-            true,
-        )?;
-        if res.code == 0 {
-            session.logger.write(&format!("  {} 完成", part));
-            continue;
-        }
-
-        if is_overflow_flash_error(&res.text) && !is_sparse {
-            session
-                .logger
-                .write(&format!("  {} 仍过小，尝试 8MiB 补零…", part));
-            let padded = pad_image_file(&flash_path, work_dir, 8 * 1024 * 1024)?;
-            let retry_size = logical_flash_size(padded.metadata()?.len(), None);
-            recreate_logical_partition(session, part, retry_size)?;
-            let p_str2 = padded.display().to_string();
-            let res2 = session.run_fastboot(
-                &["flash", part, &p_str2],
-                Some(&format!("刷入 {}（8MiB padded）", part)),
-                true,
-            )?;
-            if res2.code == 0 {
-                session.logger.write(&format!("  {} 完成（padded）", part));
-                continue;
-            }
-        }
-
-        if part.ends_with("_b") {
-            session
-                .logger
-                .write(&format!("  警告：{} 跳过: {}", part, res.text));
-            continue;
-        }
-
-        bail!("刷入 {} 失败：\n{}", part, res.text);
+    match normalize_slot(current_slot) {
+        Some(slot) => session.logger.write(&format!(
+            "  当前槽位 {}：先写 mi_ext_{}，另一个槽位尽量同步，不切换活动槽位",
+            slot, slot
+        )),
+        None => session
+            .logger
+            .write("  读不到当前槽位：mi_ext_a 与 mi_ext_b 都必须写入成功"),
     }
 
-    let _ = session.run_fastboot(&["set_active", "a"], Some("set_active a"), true);
+    for (part, required) in id_flash_targets(current_slot) {
+        match flash_one_mi_ext(session, part, &flash_path, size, is_sparse, work_dir) {
+            Ok(()) => {}
+            Err(err) if !required => {
+                session
+                    .logger
+                    .write(&format!("  警告：{} 未写入（不影响当前槽位开机）：{:#}", part, err));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    // 不再 set_active：ID 只换 mi_ext，开机槽位保持刷入前的状态。以前固定切到 A 槽，
+    // 走过 OTA、正在 B 槽的手机会被切回旧系统。
     Ok(())
+}
+
+fn flash_one_mi_ext(
+    session: &DeviceSession,
+    part: &str,
+    flash_path: &Path,
+    size: u64,
+    is_sparse: bool,
+    work_dir: &Path,
+) -> Result<()> {
+    recreate_logical_partition(session, part, size)
+        .map_err(|err| anyhow!("{:#}{}", err, flash_failure_hint(&format!("{:#}", err))))?;
+    let p_str = flash_path.display().to_string();
+    let res = session.run_fastboot(
+        &["flash", part, &p_str],
+        Some(&format!("刷入 {}", part)),
+        true,
+    )?;
+    if res.code == 0 {
+        session.logger.write(&format!("  {} 完成", part));
+        return Ok(());
+    }
+
+    if is_overflow_flash_error(&res.text) && !is_sparse {
+        session
+            .logger
+            .write(&format!("  {} 仍过小，尝试 8MiB 补零…", part));
+        let padded = pad_image_file(flash_path, work_dir, 8 * 1024 * 1024)?;
+        let retry_size = logical_flash_size(padded.metadata()?.len(), None);
+        recreate_logical_partition(session, part, retry_size)?;
+        let p_str2 = padded.display().to_string();
+        let res2 = session.run_fastboot(
+            &["flash", part, &p_str2],
+            Some(&format!("刷入 {}（8MiB padded）", part)),
+            true,
+        )?;
+        if res2.code == 0 {
+            session.logger.write(&format!("  {} 完成（padded）", part));
+            return Ok(());
+        }
+        bail!("刷入 {} 失败：\n{}{}", part, res2.text, flash_failure_hint(&res2.text));
+    }
+
+    bail!("刷入 {} 失败：\n{}{}", part, res.text, flash_failure_hint(&res.text));
 }
 
 pub fn format_userdata_metadata(session: &DeviceSession) -> WipeOutcome {
@@ -223,7 +284,8 @@ pub fn run_id_flash(
     ensure_fastbootd(session)?;
     mark(session, "刷入 mi_ext");
     let resolved = resolve_id_input(id_file, &profile.work_dir)?;
-    flash_mi_ext_image(session, &resolved, &profile.work_dir)?;
+    let current_slot = session.getvar("current-slot", true)?;
+    flash_mi_ext_image(session, &resolved, &profile.work_dir, current_slot.as_deref())?;
     session.logger.write("  ID 补丁刷入完成。");
 
     let mut wipe = WipeOutcome::Skipped;
@@ -244,4 +306,46 @@ pub fn run_id_flash(
     let rebooted = session.reboot_to_system(reboot)?;
     mark(session, "");
     Ok(FlashResult { rebooted, wipe })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_values_from_fastbootd_are_normalized() {
+        assert_eq!(normalize_slot(Some("a")), Some("a"));
+        assert_eq!(normalize_slot(Some("_b")), Some("b"));
+        assert_eq!(normalize_slot(Some(" B ")), Some("b"));
+        assert_eq!(normalize_slot(Some("")), None);
+        assert_eq!(normalize_slot(Some("c")), None);
+        assert_eq!(normalize_slot(None), None);
+    }
+
+    #[test]
+    fn current_slot_is_written_first_and_required() {
+        assert_eq!(
+            id_flash_targets(Some("b")),
+            vec![("mi_ext_b", true), ("mi_ext_a", false)]
+        );
+        assert_eq!(
+            id_flash_targets(Some("_a")),
+            vec![("mi_ext_a", true), ("mi_ext_b", false)]
+        );
+    }
+
+    #[test]
+    fn unknown_slot_requires_both_partitions() {
+        assert_eq!(
+            id_flash_targets(None),
+            vec![("mi_ext_a", true), ("mi_ext_b", true)]
+        );
+    }
+
+    #[test]
+    fn snapshot_merge_failure_gets_hint() {
+        assert!(flash_failure_hint("FAILED (remote: 'Cannot create partitions during snapshot merge')")
+            .contains("合并"));
+        assert!(flash_failure_hint("FAILED (remote: 'Value too large')").is_empty());
+    }
 }

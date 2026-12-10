@@ -1,6 +1,6 @@
 use tempfile::tempdir;
 use wrion_flash_tool_lib::config::load_profile;
-use wrion_flash_tool_lib::flash::{is_overflow_flash_error, logical_flash_size, needs_logical_resize};
+use wrion_flash_tool_lib::flash::{is_host_read_error, is_overflow_flash_error, logical_flash_size, needs_logical_resize};
 use wrion_flash_tool_lib::package::is_preserved_data_partition;
 use wrion_flash_tool_lib::sdat2img::{parse_ranges, sdat2img};
 use wrion_flash_tool_lib::sparse::{
@@ -874,4 +874,60 @@ fn converts_chinese_paths_to_ascii_when_possible() {
             assert_eq!(converted, p.display().to_string());
         }
     }
+}
+
+#[test]
+fn test_verify_sparse_image_reads_whole_file_and_rejects_damage() {
+    use std::io::Write;
+    use wrion_flash_tool_lib::sparse::{raw_to_sparse, verify_sparse_image};
+    let dir = tempdir().unwrap();
+    let raw = dir.path().join("part.raw.img");
+    let sparse = dir.path().join("part.img");
+    // 混合数据块、全零块和重复填充块，覆盖 RAW 与 FILL 两种 chunk
+    let mut bytes = Vec::new();
+    for i in 0..300u32 {
+        let block: Vec<u8> = match i % 3 {
+            0 => (0..4096u32).map(|b| ((b * 7 + i) % 251) as u8).collect(),
+            1 => vec![0u8; 4096],
+            _ => [0xAAu8, 0xBB, 0xCC, 0xDD].repeat(1024),
+        };
+        bytes.extend_from_slice(&block);
+    }
+    std::fs::File::create(&raw).unwrap().write_all(&bytes).unwrap();
+    raw_to_sparse(&raw, &sparse, |_, _| {}).unwrap();
+
+    let mut reports = 0;
+    assert_eq!(verify_sparse_image(&sparse, |_, _| reports += 1).unwrap(), 300);
+    assert!(reports >= 2);
+
+    // 截断：fastboot 读到这里会报 Error reading sparse file，校验要先拦下并给出字节位置
+    let full = std::fs::read(&sparse).unwrap();
+    let truncated = dir.path().join("truncated.img");
+    std::fs::write(&truncated, &full[..full.len() - 100]).unwrap();
+    let err = format!("{:#}", verify_sparse_image(&truncated, |_, _| {}).unwrap_err());
+    assert!(err.contains("字节处读取"), "{}", err);
+
+    // chunk 类型被改坏
+    let mut damaged = full.clone();
+    damaged[28] = 0x00;
+    damaged[29] = 0x00;
+    let bad = dir.path().join("bad.img");
+    std::fs::write(&bad, &damaged).unwrap();
+    assert!(verify_sparse_image(&bad, |_, _| {}).is_err());
+
+    // 末尾多出数据
+    let mut extra = full.clone();
+    extra.extend_from_slice(&[0u8; 16]);
+    let tail = dir.path().join("tail.img");
+    std::fs::write(&tail, &extra).unwrap();
+    assert!(verify_sparse_image(&tail, |_, _| {}).is_err());
+}
+
+#[test]
+fn test_host_read_error_is_told_apart_from_device_errors() {
+    assert!(is_host_read_error("Sending sparse 'system_ext_a' 3/4 (262140 KB) FAILED (Error reading sparse file)
+fastboot: error: Command failed"));
+    assert!(is_host_read_error(r"fastboot: error: cannot load 'C:\work\system.img'"));
+    assert!(!is_host_read_error("FAILED (remote: 'Not enough space to resize partition')"));
+    assert!(!is_host_read_error("FAILED (remote: 'Could not open partition')"));
 }

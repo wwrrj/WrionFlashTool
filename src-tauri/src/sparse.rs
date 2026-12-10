@@ -235,6 +235,96 @@ pub fn build_android_sparse_from_raw(
     Ok(out_path.to_path_buf())
 }
 
+/// 像 fastboot 一样把 sparse 镜像从头到尾读一遍：核对文件头和每个 chunk，并真正读出全部数据。
+///
+/// 刷入前用它确认电脑能完整读出这个文件。读不出来时错误里带出出错的字节位置，
+/// 这样能区分"电脑读文件出错"（硬盘坏道、杀毒软件或网盘客户端占用文件）和手机端的问题。
+/// `progress(已读字节, 文件总字节)`；返回镜像展开后的块数。
+pub fn verify_sparse_image(path: &Path, mut progress: impl FnMut(u64, u64)) -> Result<u64> {
+    use std::io::BufReader;
+
+    let file = File::open(path).with_context(|| format!("无法打开 sparse 镜像：{:?}", path))?;
+    let file_len = file.metadata()?.len();
+    let mut reader = BufReader::with_capacity(4 * 1024 * 1024, file);
+    let mut offset = 0u64;
+    let read_at = |reader: &mut BufReader<File>, buf: &mut [u8], offset: &mut u64| -> Result<()> {
+        reader
+            .read_exact(buf)
+            .map_err(|e| anyhow!("在第 {} 字节处读取 {:?} 失败：{}", *offset, path.file_name().unwrap_or_default(), e))?;
+        *offset += buf.len() as u64;
+        Ok(())
+    };
+
+    let mut header = [0u8; 28];
+    read_at(&mut reader, &mut header, &mut offset)?;
+    let mut h = &header[..];
+    let magic = h.read_u32::<LittleEndian>()?;
+    let major = h.read_u16::<LittleEndian>()?;
+    let _minor = h.read_u16::<LittleEndian>()?;
+    let file_hdr_sz = h.read_u16::<LittleEndian>()? as usize;
+    let chunk_hdr_sz = h.read_u16::<LittleEndian>()? as usize;
+    let blk_sz = h.read_u32::<LittleEndian>()? as u64;
+    let total_blks = h.read_u32::<LittleEndian>()? as u64;
+    let total_chunks = h.read_u32::<LittleEndian>()?;
+    if magic != SPARSE_MAGIC {
+        bail!("{:?} 不是 sparse 镜像", path.file_name().unwrap_or_default());
+    }
+    if major != 1 || file_hdr_sz < 28 || chunk_hdr_sz < 12 || blk_sz == 0 || blk_sz % 4 != 0 {
+        bail!("sparse 文件头无效（版本 {}，头 {}/{}，块大小 {}）", major, file_hdr_sz, chunk_hdr_sz, blk_sz);
+    }
+    let mut skip = vec![0u8; file_hdr_sz - 28];
+    read_at(&mut reader, &mut skip, &mut offset)?;
+
+    let mut chunk_header = vec![0u8; chunk_hdr_sz];
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut blocks = 0u64;
+    let mut last_report = 0u64;
+    progress(0, file_len);
+    for index in 0..total_chunks {
+        let chunk_at = offset;
+        read_at(&mut reader, &mut chunk_header, &mut offset)?;
+        let mut c = &chunk_header[..];
+        let chunk_type = c.read_u16::<LittleEndian>()?;
+        let _reserved = c.read_u16::<LittleEndian>()?;
+        let chunk_blocks = c.read_u32::<LittleEndian>()? as u64;
+        let total_sz = c.read_u32::<LittleEndian>()? as u64;
+        if total_sz < chunk_hdr_sz as u64 {
+            bail!("sparse 第 {} 个 chunk（第 {} 字节处）大小无效", index + 1, chunk_at);
+        }
+        let data = total_sz - chunk_hdr_sz as u64;
+        let expected = match chunk_type {
+            CHUNK_RAW => chunk_blocks * blk_sz,
+            CHUNK_FILL | CHUNK_CRC32 => 4,
+            CHUNK_DONT_CARE => 0,
+            other => bail!("sparse 第 {} 个 chunk（第 {} 字节处）类型无效：{:#06x}", index + 1, chunk_at, other),
+        };
+        if data != expected {
+            bail!("sparse 第 {} 个 chunk（第 {} 字节处）数据长度 {} 与声明的 {} 不符", index + 1, chunk_at, data, expected);
+        }
+        let mut left = data;
+        while left > 0 {
+            let n = left.min(buf.len() as u64) as usize;
+            read_at(&mut reader, &mut buf[..n], &mut offset)?;
+            left -= n as u64;
+            if offset - last_report >= 64 * 1024 * 1024 {
+                last_report = offset;
+                progress(offset, file_len);
+            }
+        }
+        if chunk_type != CHUNK_CRC32 {
+            blocks += chunk_blocks;
+        }
+    }
+    if blocks != total_blks {
+        bail!("sparse 各 chunk 合计 {} 块，与文件头声明的 {} 块不符", blocks, total_blks);
+    }
+    if offset != file_len {
+        bail!("sparse 镜像读到第 {} 字节就结束了，但文件有 {} 字节", offset, file_len);
+    }
+    progress(file_len, file_len);
+    Ok(blocks)
+}
+
 /// 把 raw 镜像转换成 Android sparse 镜像，效果与 platform-tools 的 img2simg 相同：
 /// 内容相同的 4 字节重复块（包括全零块）写成 FILL，其他写成 RAW。
 /// 不依赖外部程序，macOS / Linux 上用它代替刷机包里 Windows 版的 img2simg.exe。
