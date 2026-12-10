@@ -61,7 +61,7 @@ export function IdPage({ serial, logs, onShowLogs, onLog, onBusyChange, onExit }
   };
 
   if (stage === 'running') {
-    return <ToolProgress title="正在刷入 ID 补丁" description="工具会自动切换到 Fastbootd 并写入 mi_ext 分区，通常不到一分钟。" progress={progress} logs={logs} onShowLogs={onShowLogs} />;
+    return <ToolProgress title="正在刷入 ID 补丁" description="工具会自动切换到 Fastbootd，写入当前槽位的 mi_ext 分区（不切换槽位），通常不到一分钟。" progress={progress} logs={logs} onShowLogs={onShowLogs} />;
   }
 
   if (stage === 'done') {
