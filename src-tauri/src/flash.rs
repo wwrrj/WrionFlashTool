@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::config::{FlashProfile, ImageOp};
+use crate::config::{DynamicPartition, FlashProfile, ImageOp};
 use crate::device::{parse_size, run_process, DeviceSession, EnvReport, FastbootRun, ProcessResult};
 use crate::package::{is_preserved_data_partition, read_package_anti, validate_package};
 use crate::sdat2img::sdat2img;
-use crate::sparse::{build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse, raw_to_sparse};
+use crate::sparse::{
+    build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse, raw_to_sparse, verify_sparse_image,
+};
 
 pub const MIN_LOGICAL_FLASH_BYTES: u64 = 1024 * 1024;
 pub const SMALL_LOGICAL_RECREATE_BYTES: u64 = 8 * 1024 * 1024;
@@ -1003,6 +1005,82 @@ pub fn flash_dynamic_partition_image(
     );
 }
 
+/// fastboot 在电脑这边读 sparse 镜像出错（不是手机拒绝写入）时的输出特征。
+pub fn is_host_read_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["error reading sparse file", "cannot load"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// 电脑读不出临时镜像时给用户看的说明：问题在电脑，不在手机。
+fn host_read_failure_message(name: &str, image: &Path, detail: &str) -> String {
+    format!(
+        "电脑读取 {} 的临时镜像失败，重新生成一份后仍然读不出来：{}
+{}
+
+         这是电脑这边的问题，不是手机或刷机包的问题，常见原因是硬盘读取出错（坏道），         或者杀毒软件、网盘客户端（如 123 云盘、百度网盘）占用了这个文件。
+         请退出网盘客户端、暂停杀毒软件的实时防护，把刷机包移到其他磁盘的短路径目录（例如 D:\rom）         后重新选择完整线刷；已经扩容过的手机不用再扩容。仍然失败请换一块硬盘或换一台电脑。",
+        name,
+        image.display(),
+        detail.trim()
+    )
+}
+
+/// 把一个动态分区转换成 sparse 镜像，并像 fastboot 一样完整读一遍确认电脑能读出来。
+/// 读不出来时换一个文件名重新生成一次；仍然不行就报电脑读文件出错。返回 (镜像路径, 逻辑分区大小)。
+fn prepare_dynamic_sparse(
+    profile: &FlashProfile,
+    session: &DeviceSession,
+    part: &DynamicPartition,
+    attempt_tag: &str,
+    app_handle: Option<&AppHandle>,
+) -> Result<(PathBuf, u64)> {
+    let data = part.data_file(&profile.super_dir);
+    let mut last_error = String::new();
+    for attempt in 1..=2 {
+        let sparse = profile
+            .work_dir
+            .join(format!("{}{}{}.img", part.name, attempt_tag, if attempt == 1 { "" } else { ".regen" }));
+        let size = if part.raw_image {
+            convert_img_to_sparse(profile, session, &part.name, &data, &sparse, part.pad_to_bytes)?
+        } else {
+            convert_dat_to_sparse(profile, session, &part.name, &data, &sparse, part.pad_to_bytes, app_handle)?
+        };
+        if session.dry_run {
+            return Ok((sparse, size));
+        }
+        session.activity(&format!("正在校验 {} 镜像…", part.name), None);
+        let started = Instant::now();
+        match verify_sparse_image(&sparse, |done, total| {
+            let pct = if total > 0 { done * 100 / total } else { 0 };
+            session.activity(&format!("正在校验 {} 镜像（{}%）", part.name, pct), None);
+        }) {
+            Ok(blocks) => {
+                session.logger.write(&format!(
+                    "  │  已完整读出 {} 镜像校验通过（{} 块，耗时 {:.1} 秒）",
+                    part.name,
+                    blocks,
+                    started.elapsed().as_secs_f64()
+                ));
+                return Ok((sparse, size));
+            }
+            Err(e) => {
+                last_error = format!("{:#}", e);
+                session.logger.write(&format!(
+                    "  │  [警告] 电脑读取 {} 镜像出错（第 {} 次）：{}",
+                    part.name, attempt, last_error
+                ));
+                let _ = std::fs::remove_file(&sparse);
+                if attempt == 1 {
+                    session.logger.write("  │  换一个文件重新生成后再校验…");
+                }
+            }
+        }
+    }
+    bail!(host_read_failure_message(&part.name, &profile.work_dir, &last_error))
+}
+
 /// 单个动态分区内部各步骤占的比例：还原 DAT、压缩成 sparse，其余为刷入。
 const CONVERT_SHARE: f64 = 0.30;
 const SPARSE_SHARE: f64 = 0.15;
@@ -1039,8 +1117,6 @@ pub fn flash_dynamic_partitions(
     for (i, part) in profile.dynamic_partitions.iter().enumerate() {
         let index = i + 1;
         let target = format!("{}{}", part.name, profile.slot_suffix);
-        let data = part.data_file(&profile.super_dir);
-        let sparse = profile.work_dir.join(format!("{}.img", part.name));
         session.logger.write(&format!(
             "  ├─ [{}/{}] 转换与刷写 {} {} → sparse",
             index,
@@ -1059,25 +1135,39 @@ pub fn flash_dynamic_partitions(
         }
 
         session.set_scope(part_start, part_width * CONVERT_SHARE);
-        let flashed_size = if part.raw_image {
-            convert_img_to_sparse(profile, session, &part.name, &data, &sparse, part.pad_to_bytes)?
-        } else {
-            convert_dat_to_sparse(
-                profile,
-                session,
-                &part.name,
-                &data,
-                &sparse,
-                part.pad_to_bytes,
-                app_handle,
-            )?
-        };
+        let (sparse, flashed_size) = prepare_dynamic_sparse(profile, session, part, "", app_handle)?;
 
         let flash_start = part_start + part_width * (CONVERT_SHARE + SPARSE_SHARE);
-        session.set_scope(flash_start, part_width * (1.0 - CONVERT_SHARE - SPARSE_SHARE));
+        let flash_width = part_width * (1.0 - CONVERT_SHARE - SPARSE_SHARE);
+        session.set_scope(flash_start, flash_width);
         session.activity(&format!("正在刷入 {}…", target), Some(0.0));
-        flash_dynamic_partition_image(session, &target, &sparse, flashed_size)?;
-        let _ = std::fs::remove_file(&sparse);
+        if let Err(e) = flash_dynamic_partition_image(session, &target, &sparse, flashed_size) {
+            let detail = format!("{:#}", e);
+            let _ = std::fs::remove_file(&sparse);
+            if !is_host_read_error(&detail) {
+                return Err(e);
+            }
+            // fastboot 在电脑上读镜像出错：原文件不能再用（重试只会在同一位置再失败），重新生成一份再刷
+            session.logger.write(&format!(
+                "  │  [警告] fastboot 在电脑上读取 {} 镜像出错，不是手机的问题；重新生成镜像后再刷一次",
+                part.name
+            ));
+            session.set_scope(part_start, part_width * CONVERT_SHARE);
+            let (retry, retry_size) = prepare_dynamic_sparse(profile, session, part, ".retry", app_handle)?;
+            session.set_scope(flash_start, flash_width);
+            session.activity(&format!("正在重新刷入 {}…", target), Some(0.0));
+            if let Err(e2) = flash_dynamic_partition_image(session, &target, &retry, retry_size) {
+                let detail2 = format!("{:#}", e2);
+                let _ = std::fs::remove_file(&retry);
+                if is_host_read_error(&detail2) {
+                    bail!(host_read_failure_message(&part.name, &retry, &detail2));
+                }
+                return Err(e2);
+            }
+            let _ = std::fs::remove_file(&retry);
+        } else {
+            let _ = std::fs::remove_file(&sparse);
+        }
         done_bytes += part.dat_bytes.max(1);
     }
     session.clear_scope();
