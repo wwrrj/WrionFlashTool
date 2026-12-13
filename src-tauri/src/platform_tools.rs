@@ -200,6 +200,9 @@ pub fn root_tool(rel: &str) -> Result<PathBuf> {
     if let Some(dir) = exe_dir() {
         candidates.push(dir.join("root-tools").join(&rel_exe));
     }
+    if let Some(dir) = app_bundle_parent() {
+        candidates.push(dir.join("root-tools").join(&rel_exe));
+    }
     let user_dir = app_data_dir().join("root-tools");
     candidates.push(user_dir.join(&rel_exe));
     let name = Path::new(&rel_exe).file_name().map(|n| n.to_os_string()).unwrap_or_default();
@@ -234,6 +237,24 @@ fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
+/// 若程序位于 macOS `.app/Contents/MacOS/` 内，返回 `.app` 所在的父目录，
+/// 方便用户将 `.app` 直接放进 ROM 目录或在 `.app` 同级放置外部工具。
+pub fn app_bundle_parent() -> Option<PathBuf> {
+    let dir = exe_dir()?;
+    if dir.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents = dir.parent()?;
+    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app = contents.parent()?;
+    if app.extension().and_then(|e| e.to_str()) != Some("app") {
+        return None;
+    }
+    app.parent().map(Path::to_path_buf)
+}
+
 fn path_dirs() -> impl Iterator<Item = PathBuf> {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default().into_iter()
 }
@@ -241,10 +262,14 @@ fn path_dirs() -> impl Iterator<Item = PathBuf> {
 /// 返回可用的完整 platform-tools 目录。
 pub fn tools_dir() -> Result<PathBuf> {
     if let Some(dir) = exe_dir() {
-        // macOS 的 .app 里程序在 Contents/MacOS，也允许把工具放在 Contents/Resources
+        // macOS 的 .app 里程序在 Contents/MacOS，也允许把工具放在 Contents/Resources 或 .app 同级目录
         let mut candidates = vec![dir.join("tools").join("platform-tools"), dir.join("platform-tools")];
         if cfg!(target_os = "macos") {
             candidates.push(dir.join("..").join("Resources").join("platform-tools"));
+        }
+        if let Some(bundle_parent) = app_bundle_parent() {
+            candidates.push(bundle_parent.join("tools").join("platform-tools"));
+            candidates.push(bundle_parent.join("platform-tools"));
         }
         if let Some(found) = candidates.into_iter().find(|c| complete(c)) {
             return Ok(found);

@@ -71,7 +71,7 @@ pub async fn use_rom_dir_cmd(dir: String) -> Result<String, String> {
         .or_else(|| official::find_official_root(&picked))
         .ok_or_else(|| format!(
             "这个文件夹里没有找到刷机配置。\n请选择 FlashProfile 刷机包解压后的根目录（含 {}），或小米官方线刷包的目录（含 flash_all.bat 和 images）。",
-            crate::config::DEFAULT_PROFILE_REL.replace('/', "\\")
+            crate::config::display_profile_rel()
         ))?;
     activate_dir(root)
 }
@@ -124,6 +124,9 @@ fn startup_official_root() -> Option<PathBuf> {
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         candidates.push(dir);
+    }
+    if let Some(bundle_parent) = crate::platform_tools::app_bundle_parent() {
+        candidates.push(bundle_parent);
     }
     candidates.into_iter().find(|d| official::is_official_root(d))
 }
