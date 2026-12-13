@@ -84,7 +84,8 @@ cargo install tauri-cli --version '^2' --locked
 - 内嵌 macOS 版 platform-tools（`src-tauri/resources/platform-tools-macos/`，通用二进制），释放到 `~/Library/Caches/WrionFlashTool`。
 - 不需要 USB 驱动，界面不显示驱动相关内容。
 - 刷机包 `tools/` 中的 `img2simg.exe` 是 Windows 程序，macOS 上改用内置的 sparse 转换，无需 img2simg 与 cygwin1.dll。
-- Root 修补工具只内置了 Windows 版。macOS 上需自行放置本机版 `ksud`、`kptools`，路径为 `~/Library/Application Support/WrionFlashTool/root-tools/kernelsu/ksud` 和 `root-tools/apatch/kptools`。
+- Root 修补工具：Apple Silicon macOS 已内置原生 `ksud`（KernelSU）和 `kptools`（APatch），开箱即用；Intel macOS 已内置 `ksud`，如需使用 APatch 请将本机版 `kptools` 放到 `~/Library/Application Support/WrionFlashTool/root-tools/apatch/kptools`。
+- 应用图标使用 Apple Icon Composer 分层格式（`src-tauri/icons/AppIcon.icon`），支持 macOS Liquid Glass 阴影分层与外观自适应；安装 Xcode 时 `build-macos.sh` 会自动通过 `xcrun actool` 编译 `Assets.car` 和 `AppIcon.icns`。
 - 刷入期间通过系统自带的 `caffeinate` 阻止睡眠。
 
 内嵌工具是源码构建输入，位于 `src-tauri/resources/`，须保留原始字节及随附的许可声明。构建产物、依赖缓存和 ROM 数据不进入版本控制。

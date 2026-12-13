@@ -78,9 +78,28 @@ const ROOT_TOOLS: &[(&str, &[u8])] = &[
     ("apatch/msys-z.dll", include_bytes!("../resources/root-tools/apatch/msys-z.dll") as &[u8]),
 ];
 
+/// macOS（Apple Silicon）：内置原生 arm64 ksud、kptools 以及通用 kpimg-android。
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const ROOT_TOOLS: &[(&str, &[u8])] = &[
+    ("kernelsu/ksud", include_bytes!("../resources/root-tools-macos/kernelsu/ksud-aarch64") as &[u8]),
+    ("apatch/kptools", include_bytes!("../resources/root-tools-macos/apatch/kptools") as &[u8]),
+    ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
+];
+
+/// macOS（Intel x86_64）：内置原生 x86_64 ksud 和 kpimg-android；上游 0.13.9 未提供 x86_64 kptools。
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const ROOT_TOOLS: &[(&str, &[u8])] = &[
+    ("kernelsu/ksud", include_bytes!("../resources/root-tools-macos/kernelsu/ksud-x86_64") as &[u8]),
+    ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
+];
+
 /// 其他系统只内置 kpimg（它是给手机内核用的，与电脑系统无关）；
 /// ksud / kptools 需要用户放一份本机版本，见 [`root_tool`]。
-#[cfg(not(windows))]
+#[cfg(not(any(
+    windows,
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "macos", target_arch = "x86_64")
+)))]
 const ROOT_TOOLS: &[(&str, &[u8])] = &[
     ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
 ];
@@ -212,9 +231,10 @@ pub fn root_tool(rel: &str) -> Result<PathBuf> {
         return Ok(found);
     }
     bail!(
-        "这台电脑上没有 {}。\n本工具只内置了 Windows 版的 Root 修补工具；在 {} 上请下载对应的本机版本（KernelSU 的 ksud、KernelPatch 的 kptools），放到：\n{}\n（目录结构：root-tools/kernelsu/ksud、root-tools/apatch/kptools），然后重试。",
+        "这台电脑上没有 {}。\n当前架构（{}/{}）未内置该 Root 修补工具；请下载对应的本机版本（KernelSU 的 ksud、KernelPatch 的 kptools），放到：\n{}\n（目录结构：root-tools/kernelsu/ksud、root-tools/apatch/kptools），然后重试。",
         rel_exe,
         std::env::consts::OS,
+        std::env::consts::ARCH,
         user_dir.display()
     )
 }

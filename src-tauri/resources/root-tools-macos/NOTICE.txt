@@ -1,0 +1,21 @@
+WrionFlashTool 内嵌 macOS 版 Root 修补工具
+
+KernelSU ksud
+- Version: v3.3.1
+- Files:
+  - kernelsu/ksud-aarch64 (macOS Apple Silicon / arm64)
+    SHA-256: 6CCADCF7A903F7DBCEAE053D1793722E18AE401ABFDD39B96BF9661658A3C4ED
+  - kernelsu/ksud-x86_64 (macOS Intel / x86_64)
+    SHA-256: 978B1FBA2DCE9B278251C99304671C0A32CE2844787DE64780AC875202ABB03A
+- Source: https://github.com/tiann/KernelSU/releases/tag/v3.3.1
+- License: GPL-3.0-or-later (kernel directory is GPL-2.0-only)
+
+KernelPatch / APatch kptools
+- Version: 0.13.9
+- File: apatch/kptools (macOS Apple Silicon / arm64, upstream name: kptools-mac)
+- SHA-256: AB020988075FFD2F7AD59A904F3427E32530CA2839D6F2D9E41CA8B0DDA53C28
+- Source: https://github.com/bmax121/KernelPatch/releases/tag/0.13.9
+- License: GPL-2.0
+
+The corresponding upstream source and license texts must remain available when
+redistributing these files.
