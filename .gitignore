@@ -30,3 +30,6 @@ __pycache__/
 
 # Local website workspace
 website/
+
+# macOS Finder metadata
+.DS_Store
