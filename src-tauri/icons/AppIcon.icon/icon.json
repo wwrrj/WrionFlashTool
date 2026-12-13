@@ -1,0 +1,45 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.15686,0.17255,0.21176,1.00000",
+      "extended-srgb:0.06667,0.07451,0.09412,1.00000"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.10980,0.12157,0.14902,1.00000",
+          "extended-srgb:0.04314,0.04706,0.06275,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "w-glyph.svg",
+          "name": "WrionMonogram"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.75
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.1
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}
