@@ -10,14 +10,22 @@ OUT_DIR="src-tauri/target/release/bundle"
 if [[ "${1:-}" == "--universal" ]]; then
   TARGET_ARGS=(--target universal-apple-darwin)
   OUT_DIR="src-tauri/target/universal-apple-darwin/release/bundle"
+elif [[ "${1:-}" == "--target" && -n "${2:-}" ]]; then
+  TARGET_ARGS=(--target "$2")
+  OUT_DIR="src-tauri/target/$2/release/bundle"
+fi
+
+PNPM=(pnpm)
+if ! command -v pnpm >/dev/null 2>&1; then
+  PNPM=(corepack pnpm)
 fi
 
 echo "==> Building frontend"
-pnpm --dir frontend install --frozen-lockfile
-pnpm --dir frontend build
+"${PNPM[@]}" --dir frontend install --frozen-lockfile
+"${PNPM[@]}" --dir frontend build
 
 echo "==> Building WrionFlashTool.app"
-(cd src-tauri && cargo tauri build "${TARGET_ARGS[@]}")
+(cd src-tauri && cargo tauri build ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"})
 
 mkdir -p dist
 rm -rf dist/WrionFlashTool.app
