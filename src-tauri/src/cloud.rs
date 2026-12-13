@@ -435,8 +435,8 @@ mod tests {
         validate_file_path("images/super/super_empty.new.dat").unwrap();
     }
 
-    /// 核对发布脚本生成的 index.json / index.sig 能被内置公钥验过：
-    /// `WRION_CLOUD_DIR=website/flash-profiles cargo test --lib published_index -- --ignored`
+    /// 核对生成的 index.json / index.sig 能被内置公钥验过：
+    /// `WRION_CLOUD_DIR=/path/to/flash-profiles cargo test --lib published_index -- --ignored`
     #[test]
     #[ignore]
     fn published_index_verifies() {
