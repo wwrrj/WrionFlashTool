@@ -172,7 +172,11 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: ./build-macos.sh --target ${{ matrix.rust_target }}
+        run: |
+          for v in APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [[ -n "${!v:-}" ]] || unset "$v"
+          done
+          ./build-macos.sh --target ${{ matrix.rust_target }}
 
       - name: Collect macOS artifact
         run: |
