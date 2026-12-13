@@ -20,6 +20,29 @@ if ! command -v pnpm >/dev/null 2>&1; then
   PNPM=(corepack pnpm)
 fi
 
+if [[ -d src-tauri/icons/AppIcon.icon ]] && xcrun --find actool >/dev/null 2>&1; then
+  echo "==> Compiling macOS Liquid Glass AppIcon"
+  ICON_TMP="$(mktemp -d -t wrion-icon.XXXXXX)"
+  trap 'rm -rf "$ICON_TMP"' EXIT
+  if xcrun actool src-tauri/icons/AppIcon.icon \
+    --compile "$ICON_TMP" \
+    --output-format human-readable-text \
+    --warnings --errors \
+    --output-partial-info-plist "$ICON_TMP/partial-Info.plist" \
+    --app-icon AppIcon \
+    --include-all-app-icons \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --target-device mac \
+    --minimum-deployment-target 11.0 \
+    --platform macosx; then
+    cp "$ICON_TMP/Assets.car" src-tauri/icons/Assets.car
+    cp "$ICON_TMP/AppIcon.icns" src-tauri/icons/AppIcon.icns
+  else
+    echo "WARN: current actool does not support .icon bundles; reusing precompiled Assets.car / AppIcon.icns"
+  fi
+fi
+
 echo "==> Building frontend"
 "${PNPM[@]}" --dir frontend install --frozen-lockfile
 "${PNPM[@]}" --dir frontend build
