@@ -167,6 +167,15 @@ impl FlashProfile {
 
 pub const DEFAULT_PROFILE_REL: &str = "META-INF/com/android/flash_profile.toml";
 
+/// 按当前系统的路径分隔符格式化 `DEFAULT_PROFILE_REL`，仅用于提示文案展示。
+pub fn display_profile_rel() -> String {
+    if cfg!(windows) {
+        DEFAULT_PROFILE_REL.replace('/', "\\")
+    } else {
+        DEFAULT_PROFILE_REL.to_string()
+    }
+}
+
 /// 内置扩容默认值：(机型代号, super 目标字节数, super 分区号, userdata 分区号)，分区都在 /dev/block/sda。
 /// 刷机包没有写 [expansion] 时也提供扩容到 16 GiB；包里写了的以包为准。
 /// - 小米 14 / 14 Pro（houji、shennong）：super 32、userdata 33
@@ -249,7 +258,7 @@ pub fn find_rom_root(start: Option<&Path>) -> Option<PathBuf> {
     for base in search_starts {
         let mut cur = base;
         loop {
-            let candidate = cur.join(DEFAULT_PROFILE_REL.replace('/', "\\"));
+            let candidate = cur.join(DEFAULT_PROFILE_REL);
             if candidate.is_file() {
                 return Some(cur);
             }
@@ -289,18 +298,21 @@ pub fn resolve_profile_path(
     let root = match rom_root {
         Some(r) => r.canonicalize().unwrap_or_else(|_| r.to_path_buf()),
         None => find_rom_root(None).ok_or_else(|| {
+            let sep = std::path::MAIN_SEPARATOR;
             anyhow!(
-                "未找到 ROM 包配置。\n需要：{{ROM根}}\\{}\n请在刷机包根目录运行，或指定 --rom-root",
-                DEFAULT_PROFILE_REL.replace('/', "\\")
+                "未找到 ROM 包配置。\n需要：{{ROM根}}{}{}\n请在刷机包根目录运行，或指定 --rom-root",
+                sep,
+                display_profile_rel()
             )
         })?,
     };
 
-    let profile_path = root.join(DEFAULT_PROFILE_REL.replace('/', "\\"));
+    let profile_path = root.join(DEFAULT_PROFILE_REL);
     if !profile_path.is_file() {
         bail!(
-            "未找到刷机配置：{:?}\n请确认 META-INF\\com\\android\\flash_profile.toml 存在于刷机包内。\n当前解析的 ROM 根目录：{:?}",
+            "未找到刷机配置：{:?}\n请确认 {} 存在于刷机包内。\n当前解析的 ROM 根目录：{:?}",
             profile_path,
+            display_profile_rel(),
             root
         );
     }
