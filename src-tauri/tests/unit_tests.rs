@@ -656,6 +656,7 @@ fn test_update_version_compare() {
         date: "2026-10-27".into(),
         notes: vec!["新功能".into()],
         download_url: url.into(),
+        macos_download_url: String::new(),
         min_version: min.into(),
     };
     let url = "https://example.123pan.cn/s/abc";
@@ -670,6 +671,15 @@ fn test_update_version_compare() {
     assert!(!info.required);
     assert!(evaluate(manifest("2.1.0", "", "http://example.com"), "2.0.0").is_err());
     assert!(evaluate(manifest("latest", "", url), "2.0.0").is_err());
+
+    // 平台专属下载链接：macOS 优先使用 macos_download_url，缺省回退到 download_url
+    use wrion_flash_tool_lib::update::evaluate_for_os;
+    let mut multi = manifest("2.4.0", "", "https://flash.wwrrj.cn/downloads/WrionFlashTool-2.4.0.exe");
+    multi.macos_download_url = "https://flash.wwrrj.cn/downloads/WrionFlashTool-2.4.0.dmg".into();
+    assert_eq!(evaluate_for_os(multi.clone(), "2.3.2", true).unwrap().download_url, multi.macos_download_url);
+    assert_eq!(evaluate_for_os(multi.clone(), "2.3.2", false).unwrap().download_url, multi.download_url);
+    multi.macos_download_url = "http://insecure.example/app.dmg".into();
+    assert!(evaluate_for_os(multi, "2.3.2", true).is_err());
 }
 
 #[test]
@@ -930,4 +940,44 @@ fastboot: error: Command failed"));
     assert!(is_host_read_error(r"fastboot: error: cannot load 'C:\work\system.img'"));
     assert!(!is_host_read_error("FAILED (remote: 'Not enough space to resize partition')"));
     assert!(!is_host_read_error("FAILED (remote: 'Could not open partition')"));
+}
+
+#[test]
+fn test_find_and_resolve_flash_profile_cross_platform() {
+    use wrion_flash_tool_lib::config::{find_rom_root, resolve_profile_path, DEFAULT_PROFILE_REL};
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("rom_pkg");
+    let profile = root.join(DEFAULT_PROFILE_REL);
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, "schema = 1\n").unwrap();
+    let sub = root.join("images");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    // 无论传入 ROM 根目录还是子目录，在 macOS / Linux / Windows 上都能定位 flash_profile.toml
+    assert_eq!(find_rom_root(Some(&root)).unwrap(), root);
+    assert_eq!(find_rom_root(Some(&sub)).unwrap(), root);
+    let (resolved_root, resolved_profile) = resolve_profile_path(Some(&root), None).unwrap();
+    assert_eq!(resolved_root, root.canonicalize().unwrap());
+    assert_eq!(resolved_profile, profile.canonicalize().unwrap());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn test_embedded_macos_root_tools_are_runnable() {
+    use std::process::Command;
+    use wrion_flash_tool_lib::platform_tools::{root_tool, root_tools_dir};
+    let ksud = root_tool("kernelsu/ksud").unwrap();
+    let kptools = root_tool("apatch/kptools").unwrap();
+    let kpimg = root_tools_dir().unwrap().join("apatch").join("kpimg-android");
+    assert!(ksud.is_file());
+    assert!(kptools.is_file());
+    assert!(kpimg.is_file());
+
+    let out = Command::new(&ksud).arg("--version").output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ksud"));
+
+    let out = Command::new(&kptools).arg("-v").output().unwrap();
+    assert!(out.status.success());
+    assert!(!out.stdout.is_empty());
 }

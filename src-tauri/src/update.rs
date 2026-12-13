@@ -21,6 +21,9 @@ pub struct Manifest {
     #[serde(default)]
     pub notes: Vec<String>,
     pub download_url: String,
+    /// 可选：macOS 专用下载链接；未提供时回退到 download_url。
+    #[serde(default)]
+    pub macos_download_url: String,
     /// 低于这个版本必须更新；为空表示不强制。
     #[serde(default)]
     pub min_version: String,
@@ -47,10 +50,19 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 }
 
 pub fn evaluate(manifest: Manifest, current: &str) -> Result<UpdateInfo> {
+    evaluate_for_os(manifest, current, cfg!(target_os = "macos"))
+}
+
+pub fn evaluate_for_os(manifest: Manifest, current: &str, is_macos: bool) -> Result<UpdateInfo> {
     let cur = parse_version(current).with_context(|| format!("当前版本号无效：{}", current))?;
     let latest = parse_version(&manifest.version)
         .with_context(|| format!("version.json 的版本号无效：{}", manifest.version))?;
-    if !manifest.download_url.starts_with("https://") {
+    let chosen_url = if is_macos && !manifest.macos_download_url.trim().is_empty() {
+        manifest.macos_download_url.trim().to_string()
+    } else {
+        manifest.download_url.trim().to_string()
+    };
+    if !chosen_url.starts_with("https://") {
         bail!("version.json 的下载链接必须是 https 地址");
     }
     let required = parse_version(&manifest.min_version).is_some_and(|min| cur < min);
@@ -61,7 +73,7 @@ pub fn evaluate(manifest: Manifest, current: &str) -> Result<UpdateInfo> {
         required,
         date: manifest.date,
         notes: manifest.notes,
-        download_url: manifest.download_url,
+        download_url: chosen_url,
     })
 }
 

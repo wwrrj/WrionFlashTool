@@ -1,4 +1,5 @@
 import { Download, Sparkles, TriangleAlert } from 'lucide-react';
+import { isMac } from '../lib/platform';
 import { Modal } from './Modal';
 import type { UpdateInfo } from '../types';
 
@@ -33,8 +34,8 @@ export function UpdateModal({ info, onDownload, onSkip, onClose }: UpdateModalPr
         <div><dt>下载地址</dt><dd className="mono selectable">{info.download_url}</dd></div>
       </dl>
       {info.required
-        ? <div className="callout warn"><TriangleAlert size={16} /><span>当前版本存在需要修复的问题，<b>请更新后再使用</b>。下载页会在浏览器中打开，下载后替换原来的 exe 即可。</span></div>
-        : <p className="muted">下载页会在浏览器中打开（123 云盘），下载后替换原来的 exe 即可。</p>}
+        ? <div className="callout warn"><TriangleAlert size={16} /><span>当前版本存在需要修复的问题，<b>请更新后再使用</b>。下载页会在浏览器中打开，{isMac ? '下载后打开安装包替换应用程序即可。' : '下载后替换原来的 exe 即可。'}</span></div>
+        : <p className="muted">下载页会在浏览器中打开，{isMac ? '下载后打开安装包替换应用程序即可。' : '下载后替换原来的 exe 即可。'}</p>}
     </Modal>
   );
 }
