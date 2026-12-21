@@ -331,13 +331,27 @@ pub fn verify_sparse_image(path: &Path, mut progress: impl FnMut(u64, u64)) -> R
 ///
 /// `progress(已处理字节, 总字节)`；返回 sparse 文件大小。
 pub fn raw_to_sparse(raw_path: &Path, out_path: &Path, mut progress: impl FnMut(u64, u64)) -> Result<u64> {
+    let raw = File::open(raw_path).with_context(|| format!("无法打开 raw 镜像：{:?}", raw_path))?;
+    let raw_len = raw.metadata()?.len();
+    write_sparse(raw, raw_len, out_path, |done, total| {
+        progress(done, total);
+        Ok(())
+    })
+}
+
+/// 把任意顺序读出的原始镜像内容（共 `raw_len` 字节）写成 sparse 镜像，规则同 [`raw_to_sparse`]。
+/// `progress` 返回错误时中止（用于取消后台转换）。返回 sparse 文件大小。
+pub fn write_sparse(
+    raw: impl Read,
+    raw_len: u64,
+    out_path: &Path,
+    mut progress: impl FnMut(u64, u64) -> Result<()>,
+) -> Result<u64> {
     use std::io::{BufReader, BufWriter, Seek, SeekFrom};
     const BLOCK: usize = 4096;
     /// 单个 RAW chunk 最多这么多块（64 MiB），和 libsparse 的习惯相近
     const MAX_RAW_BLOCKS: u32 = 16 * 1024;
 
-    let raw = File::open(raw_path).with_context(|| format!("无法打开 raw 镜像：{:?}", raw_path))?;
-    let raw_len = raw.metadata()?.len();
     let total_blocks = raw_len.div_ceil(BLOCK as u64);
     let total_blocks_u32 = u32::try_from(total_blocks).map_err(|_| anyhow!("镜像过大，无法转换为 sparse：{} 字节", raw_len))?;
     if let Some(parent) = out_path.parent() {
@@ -397,7 +411,7 @@ pub fn raw_to_sparse(raw_path: &Path, out_path: &Path, mut progress: impl FnMut(
     let mut block = [0u8; BLOCK];
     let mut done = 0u64;
     let mut last_report = 0u64;
-    progress(0, raw_len);
+    progress(0, raw_len)?;
     for _ in 0..total_blocks {
         // 最后一块不足 4096 字节时补零（调用方通常已按 4096 对齐）
         let mut filled = 0;
@@ -430,13 +444,13 @@ pub fn raw_to_sparse(raw_path: &Path, out_path: &Path, mut progress: impl FnMut(
         };
         if done - last_report >= 32 * 1024 * 1024 {
             last_report = done;
-            progress(done, raw_len);
+            progress(done, raw_len)?;
         }
     }
     flush(&mut out, &mut pending, &mut chunks)?;
     out.seek(SeekFrom::Start(0))?;
     write_header(&mut out, chunks)?;
     out.flush()?;
-    progress(raw_len, raw_len);
+    progress(raw_len, raw_len)?;
     Ok(std::fs::metadata(out_path)?.len())
 }

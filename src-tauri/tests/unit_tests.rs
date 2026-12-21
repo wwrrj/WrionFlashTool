@@ -1073,3 +1073,165 @@ fn test_parse_logical_partitions() {
     assert_eq!(parse_logical_partitions("getvar:all FAILED (remote: 'unknown command')"), None);
 }
 
+/// 把 sparse 镜像展开，和 `raw` 逐字节比较（DONT_CARE 按全零比较）。返回第一个不同的字节位置。
+fn sparse_mismatch(sparse: &std::path::Path, raw: &mut impl std::io::Read, raw_len: u64) -> Option<u64> {
+    use byteorder::{LittleEndian, ReadBytesExt};
+    use std::io::Read;
+    let mut f = std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(sparse).unwrap());
+    assert_eq!(f.read_u32::<LittleEndian>().unwrap(), 0xED26FF3A);
+    f.read_u32::<LittleEndian>().unwrap();
+    let file_hdr = f.read_u16::<LittleEndian>().unwrap() as usize;
+    let chunk_hdr = f.read_u16::<LittleEndian>().unwrap() as usize;
+    let blk = f.read_u32::<LittleEndian>().unwrap() as u64;
+    let total_blks = f.read_u32::<LittleEndian>().unwrap() as u64;
+    let chunks = f.read_u32::<LittleEndian>().unwrap();
+    f.read_u32::<LittleEndian>().unwrap();
+    std::io::copy(&mut (&mut f).take((file_hdr - 28) as u64), &mut std::io::sink()).unwrap();
+    assert_eq!(total_blks * blk, raw_len, "sparse 展开后的长度");
+    let mut pos = 0u64;
+    let mut a = vec![0u8; 1 << 20];
+    let mut b = vec![0u8; 1 << 20];
+    for _ in 0..chunks {
+        let kind = f.read_u16::<LittleEndian>().unwrap();
+        f.read_u16::<LittleEndian>().unwrap();
+        let n = f.read_u32::<LittleEndian>().unwrap() as u64 * blk;
+        f.read_u32::<LittleEndian>().unwrap();
+        std::io::copy(&mut (&mut f).take((chunk_hdr - 12) as u64), &mut std::io::sink()).unwrap();
+        let fill = match kind {
+            0xCAC1 => None,
+            0xCAC2 => { let mut v = [0u8; 4]; f.read_exact(&mut v).unwrap(); Some(v) }
+            0xCAC3 => Some([0u8; 4]),
+            0xCAC4 => { f.read_u32::<LittleEndian>().unwrap(); continue; }
+            other => panic!("chunk 类型 {:#x}", other),
+        };
+        let mut left = n;
+        while left > 0 {
+            let k = left.min(a.len() as u64) as usize;
+            match fill {
+                None => f.read_exact(&mut a[..k]).unwrap(),
+                Some(v) => a[..k].chunks_exact_mut(4).for_each(|w| w.copy_from_slice(&v)),
+            }
+            raw.read_exact(&mut b[..k]).unwrap();
+            if a[..k] != b[..k] {
+                let i = a[..k].iter().zip(&b[..k]).position(|(x, y)| x != y).unwrap();
+                return Some(pos + i as u64);
+            }
+            pos += k as u64;
+            left -= k as u64;
+        }
+    }
+    assert_eq!(pos, raw_len);
+    None
+}
+
+#[test]
+fn test_dat_stream_matches_sdat2img() {
+    use std::io::Read;
+    use wrion_flash_tool_lib::sdat2img::{parse_transfer_list, DatImageReader};
+    use wrion_flash_tool_lib::sparse::write_sparse;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let tf = root.join("p.transfer.list");
+    let dat = root.join("p.new.dat");
+    // 乱序的 new 区间、区间之间的空洞、不写数据的 erase/zero 命令
+    std::fs::write(&tf, "4\n40\n0\n0\nerase 2,0,40\nnew 4,20,23,2,5\nzero 2,30,32\nnew 2,8,12\nnew 2,36,37\n").unwrap();
+    let blocks = 3 + 3 + 4 + 1;
+    let mut payload = Vec::new();
+    for i in 0..blocks {
+        let mut block = vec![0u8; 4096];
+        match i % 4 {
+            0 => block.iter_mut().enumerate().for_each(|(j, b)| *b = (j * 7 + i * 13) as u8),
+            1 => {}                                                                     // 数据里的全零块
+            2 => block.chunks_exact_mut(4).for_each(|w| w.copy_from_slice(b"\xAA\x55\x01\x02")), // 重复图案
+            _ => block[100] = 1,
+        }
+        payload.extend_from_slice(&block);
+    }
+    std::fs::write(&dat, &payload).unwrap();
+
+    let raw = root.join("p.raw.img");
+    let raw_len = sdat2img(&tf, &dat, &raw, 4096, |_, _| {}).unwrap();
+    let expected = std::fs::read(&raw).unwrap();
+    let list = parse_transfer_list(&tf).unwrap();
+
+    // 虚拟原始镜像与 sdat2img 的输出逐字节相同；更长时多出的部分为零
+    let padded = raw_len + 3 * 4096;
+    let mut streamed = Vec::new();
+    DatImageReader::open(&list, &dat, 4096, padded).unwrap().read_to_end(&mut streamed).unwrap();
+    assert_eq!(&streamed[..raw_len as usize], &expected[..]);
+    assert!(streamed[raw_len as usize..].iter().all(|&b| b == 0));
+    assert_eq!(streamed.len() as u64, padded);
+
+    // 直接写成的 sparse 展开后与原始镜像相同
+    let sparse = root.join("p.sparse.img");
+    write_sparse(DatImageReader::open(&list, &dat, 4096, raw_len).unwrap(), raw_len, &sparse, |_, _| Ok(())).unwrap();
+    assert_eq!(sparse_mismatch(&sparse, &mut &expected[..], raw_len), None);
+
+    // 取消：进度回调返回错误时停止
+    let cancelled = write_sparse(DatImageReader::open(&list, &dat, 4096, raw_len).unwrap(), raw_len, &sparse, |_, _| {
+        anyhow::bail!("已取消")
+    });
+    assert!(cancelled.is_err());
+
+    // new.dat 不够长、区间重叠都要报错（调用方会退回先还原原始镜像的做法）
+    std::fs::write(root.join("short.new.dat"), &payload[..4096]).unwrap();
+    assert!(DatImageReader::open(&list, &root.join("short.new.dat"), 4096, raw_len).is_err());
+    std::fs::write(root.join("o.transfer.list"), "4\n10\n0\n0\nnew 4,0,4,2,6\n").unwrap();
+    let overlap = parse_transfer_list(&root.join("o.transfer.list")).unwrap();
+    assert!(DatImageReader::open(&overlap, &dat, 4096, 40960).is_err());
+}
+
+/// 用真实刷机包对照：直接转换的 sparse 和 “sdat2img + 刷机包里的 img2simg” 的 sparse 展开后都与原始镜像相同。
+/// `WRION_TEST_PKG` 指定刷机包目录，`WRION_TEST_PARTS` 指定分区（逗号分隔），`WRION_TEST_WORK` 指定工作目录。
+#[test]
+#[ignore = "需要本机的刷机包目录"]
+fn package_dat_stream_matches_img2simg() {
+    use std::time::Instant;
+    use wrion_flash_tool_lib::sdat2img::{parse_transfer_list, DatImageReader};
+    use wrion_flash_tool_lib::sparse::write_sparse;
+
+    let pkg = std::path::PathBuf::from(std::env::var("WRION_TEST_PKG").expect("WRION_TEST_PKG"));
+    let parts = std::env::var("WRION_TEST_PARTS").unwrap_or_else(|_| "mi_ext,vendor_dlkm,system_dlkm".into());
+    let work = std::path::PathBuf::from(std::env::var("WRION_TEST_WORK").expect("WRION_TEST_WORK"));
+    std::fs::create_dir_all(&work).unwrap();
+    let img2simg = pkg.join("tools").join("img2simg.exe");
+    for name in parts.split(',') {
+        let tf = pkg.join("images/super").join(format!("{}.transfer.list", name));
+        let dat = pkg.join("images/super").join(format!("{}.new.dat", name));
+        let raw = work.join(format!("{}.raw.img", name));
+        let old = work.join(format!("{}.img2simg.img", name));
+        let new = work.join(format!("{}.stream.img", name));
+
+        let t = Instant::now();
+        let raw_len = sdat2img(&tf, &dat, &raw, 4096, |_, _| {}).unwrap();
+        let t_restore = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let status = std::process::Command::new(&img2simg).arg(&raw).arg(&old).output().unwrap();
+        assert!(status.status.success(), "img2simg 失败");
+        let t_img2simg = t.elapsed().as_secs_f64();
+
+        let t = Instant::now();
+        let list = parse_transfer_list(&tf).unwrap();
+        write_sparse(DatImageReader::open(&list, &dat, 4096, raw_len).unwrap(), raw_len, &new, |_, _| Ok(())).unwrap();
+        let t_stream = t.elapsed().as_secs_f64();
+
+        let open_raw = || std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(&raw).unwrap());
+        assert_eq!(sparse_mismatch(&new, &mut open_raw(), raw_len), None, "{} 直接转换的内容不一致", name);
+        assert_eq!(sparse_mismatch(&old, &mut open_raw(), raw_len), None, "{} img2simg 的内容不一致", name);
+        println!(
+            "{}: 原始 {} 字节；旧流程 还原 {:.1}s + img2simg {:.1}s = {:.1}s（sparse {} 字节）；直接转换 {:.1}s（sparse {} 字节）",
+            name,
+            raw_len,
+            t_restore,
+            t_img2simg,
+            t_restore + t_img2simg,
+            old.metadata().unwrap().len(),
+            t_stream,
+            new.metadata().unwrap().len()
+        );
+        for f in [&raw, &old, &new] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
