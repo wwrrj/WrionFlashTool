@@ -1,16 +1,25 @@
 use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
+use serde::Serialize;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SendError, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::config::{DynamicPartition, FlashProfile, ImageOp};
-use crate::device::{parse_size, run_process, DeviceSession, EnvReport, FastbootRun, ProcessResult};
+use crate::device::{
+    parse_img2simg_record, parse_size, run_process_with, DetailKind, DetailProgress, DeviceSession, EnvReport,
+    FastbootRun, ProgressMeter, ProcessResult, RunOptions, SpeedMeter, IMG2SIMG_PROGRESS_ENV,
+};
 use crate::package::{is_preserved_data_partition, read_package_anti, validate_package};
-use crate::sdat2img::sdat2img;
+use crate::logger::Logger;
+use crate::sdat2img::{parse_transfer_list, sdat2img, DatImageReader};
 use crate::sparse::{
     build_android_sparse_from_raw, build_wipe_super_image, is_android_sparse, raw_to_sparse, verify_sparse_image,
+    write_sparse,
 };
 
 pub const MIN_LOGICAL_FLASH_BYTES: u64 = 1024 * 1024;
@@ -519,13 +528,14 @@ pub fn restore_dat_to_raw(
 
     let part_name = name.to_string();
     let handle_clone = app_handle.cloned();
+    // 文字保持不变，百分比、速度和剩余时间放在进度明细里，界面不会每 1% 换一次文字
+    let text = format!("正在还原 {} 镜像…", name);
+    let mut meter = ProgressMeter::new(DetailKind::Restore);
 
     let out_size = sdat2img(&transfer, dat, raw, 4096, |done, total| {
         let pct = if total > 0 { (done * 100) / total } else { 0 };
-        session.activity(
-            &format!("正在还原 {} 镜像（{}%）", part_name, pct),
-            Some(done as f64 / total.max(1) as f64),
-        );
+        let detail = meter.sample(done, total);
+        session.activity_detail(&text, Some(done as f64 / total.max(1) as f64), Some(detail));
         if let Some(ref h) = handle_clone {
             let _ = h.emit(
                 "partition_progress",
@@ -545,25 +555,133 @@ pub fn restore_dat_to_raw(
     Ok(out_size)
 }
 
-pub fn convert_dat_to_sparse(
+/// 转换镜像时写日志、上报进度的方式。转换可能在后台线程进行，那里不能用 DeviceSession。
+pub struct ConvertCtx<'a> {
+    pub logger: &'a Logger,
+    pub dry_run: bool,
+    /// (说明文字, 这次准备内的完成比例 0–1, 进度明细)
+    pub report: &'a dyn Fn(&str, f64, Option<DetailProgress>),
+    /// 置位后尽快停止（刷入出错、已经不需要这个镜像时）
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+impl ConvertCtx<'_> {
+    fn cancelled(&self) -> Result<()> {
+        if self.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            bail!("已取消");
+        }
+        Ok(())
+    }
+
+    /// 在这次准备的 `[from, to]` 比例范围内执行 `f`。
+    fn within<R>(&self, from: f64, to: f64, f: impl FnOnce(&ConvertCtx) -> R) -> R {
+        let report = |text: &str, x: f64, detail: Option<DetailProgress>| {
+            (self.report)(text, from + (to - from) * x.clamp(0.0, 1.0), detail)
+        };
+        f(&ConvertCtx { logger: self.logger, dry_run: self.dry_run, report: &report, cancel: self.cancel })
+    }
+}
+
+/// DAT 动态分区：按 transfer.list 把 new.dat 直接写成 sparse 镜像，不落地原始镜像。
+/// 以前要先还原出完整的原始镜像，再由 img2simg 读一遍、写一遍；现在只读一遍 new.dat、写一遍 sparse，
+/// 也不需要额外几 GB 的磁盘空间。返回逻辑分区大小。
+pub fn dat_to_logical_sparse(
+    ctx: &ConvertCtx,
     profile: &FlashProfile,
-    session: &DeviceSession,
     name: &str,
     dat: &Path,
     sparse: &Path,
     pad_to_bytes: Option<u64>,
-    app_handle: Option<&AppHandle>,
 ) -> Result<u64> {
+    std::fs::create_dir_all(&profile.work_dir)?;
+    let transfer = profile.super_dir.join(format!("{}.transfer.list", name));
+    if !transfer.is_file() {
+        bail!("缺少 {}.transfer.list，无法正确还原分区镜像", name);
+    }
+    if !dat.is_file() {
+        bail!("缺少 {}.new.dat，无法正确还原分区镜像", name);
+    }
+    if ctx.dry_run {
+        ctx.logger.write(&format!("  ├─ [dry-run] {} DAT → sparse {:?}", name, sparse.file_name()));
+        File::create(sparse)?;
+        return Ok(logical_flash_size(pad_to_bytes.unwrap_or(0), None));
+    }
+
+    let list = parse_transfer_list(&transfer)?;
+    let image_bytes = list.total_blocks * LOGICAL_BLOCK_BYTES;
+    // sparse 封装比原始镜像多出头信息：先留出余量，一遍就能装进逻辑分区
+    let mut target = logical_flash_size(image_bytes.max(pad_to_bytes.unwrap_or(0)) + SPARSE_HEADROOM_BYTES, pad_to_bytes);
+    let text = format!("正在转换 {} 镜像…", name);
+    for attempt in 1..=3 {
+        let reader = match DatImageReader::open(&list, dat, LOGICAL_BLOCK_BYTES, target) {
+            Ok(reader) => reader,
+            Err(e) => {
+                ctx.logger.write(&format!("  │  {} 不能直接转换（{:#}），改为先还原原始镜像", name, e));
+                return dat_to_sparse_via_raw(ctx, profile, name, dat, sparse, pad_to_bytes);
+            }
+        };
+        ctx.logger.write(&format!(
+            "  │  {} DAT → sparse 直接转换：原始镜像 {} 字节，逻辑分区 {} 字节（第 {} 次）",
+            name, image_bytes, target, attempt
+        ));
+        (ctx.report)(&text, 0.0, None);
+        let started = Instant::now();
+        let mut meter = ProgressMeter::new(DetailKind::Convert);
+        write_sparse(reader, target, sparse, |done, total| {
+            ctx.cancelled()?;
+            (ctx.report)(&text, done as f64 / total.max(1) as f64, Some(meter.sample(done, total)));
+            Ok(())
+        })
+        .with_context(|| format!("转换 {} 为 sparse 失败", name))?;
+
+        let sparse_bytes = sparse.metadata()?.len();
+        ctx.logger.write(&format!(
+            "  │  {} 已转换：{} sparse 字节，耗时 {:.1} 秒",
+            name,
+            sparse_bytes,
+            started.elapsed().as_secs_f64()
+        ));
+        let safe = logical_size_for_sparse_payload(target, sparse_bytes);
+        if safe == target {
+            return Ok(target);
+        }
+        let _ = std::fs::remove_file(sparse);
+        ctx.logger.write(&format!("  │  {} sparse 封装比逻辑分区大，扩大到 {} 字节后重新转换", name, safe));
+        target = safe;
+    }
+    bail!("{} sparse 封装尺寸连续超过逻辑分区，无法安全刷入", name)
+}
+
+/// 旧的做法：sdat2img 还原出原始镜像，再转 sparse。transfer.list 不能顺序直接转换时使用。
+fn dat_to_sparse_via_raw(
+    ctx: &ConvertCtx,
+    profile: &FlashProfile,
+    name: &str,
+    dat: &Path,
+    sparse: &Path,
+    pad_to_bytes: Option<u64>,
+) -> Result<u64> {
+    let transfer = profile.super_dir.join(format!("{}.transfer.list", name));
     let raw = profile.work_dir.join(format!("{}.raw.img", name));
-    let out_size = restore_dat_to_raw(profile, session, name, dat, &raw, app_handle)?;
-    raw_to_logical_sparse(profile, session, name, raw, true, out_size, sparse, pad_to_bytes)
+    ctx.logger.write(&format!("sdat2img {:?} {:?} -> {:?}", transfer, dat, raw));
+    let out_size = ctx.within(0.0, RESTORE_SHARE, |ctx| {
+        let text = format!("正在还原 {} 镜像…", name);
+        let mut meter = ProgressMeter::new(DetailKind::Restore);
+        sdat2img(&transfer, dat, &raw, 4096, |done, total| {
+            (ctx.report)(&text, done as f64 / total.max(1) as f64, Some(meter.sample(done, total)));
+        })
+    })?;
+    ctx.logger.write(&format!("sdat2img {} raw 字节数: {}", name, out_size));
+    ctx.within(RESTORE_SHARE, 1.0, |ctx| {
+        raw_to_logical_sparse(ctx, profile, name, raw, true, out_size, sparse, pad_to_bytes)
+    })
 }
 
 /// `format = "img"` 的动态分区：直接用刷机包里的原始镜像转 sparse，不经过 DAT 还原。
 /// 原始镜像只读使用；需要补零时先复制到工作目录，不改刷机包里的文件。
-pub fn convert_img_to_sparse(
+pub fn img_to_logical_sparse(
+    ctx: &ConvertCtx,
     profile: &FlashProfile,
-    session: &DeviceSession,
     name: &str,
     img: &Path,
     sparse: &Path,
@@ -574,18 +692,16 @@ pub fn convert_img_to_sparse(
     }
     std::fs::create_dir_all(&profile.work_dir)?;
     let size = std::fs::metadata(img)?.len();
-    session
-        .logger
-        .write(&format!("  │  直接使用原始镜像 {}.img（{} 字节）", name, size));
-    raw_to_logical_sparse(profile, session, name, img.to_path_buf(), false, size, sparse, pad_to_bytes)
+    ctx.logger.write(&format!("  │  直接使用原始镜像 {}.img（{} 字节）", name, size));
+    raw_to_logical_sparse(ctx, profile, name, img.to_path_buf(), false, size, sparse, pad_to_bytes)
 }
 
 /// 把原始镜像转成可安全刷入逻辑分区的 sparse 镜像，返回逻辑分区大小。
 /// `owned` 为 false 时 `raw` 是刷机包里的文件：要补零时先复制一份再改。
 #[allow(clippy::too_many_arguments)]
 fn raw_to_logical_sparse(
+    ctx: &ConvertCtx,
     profile: &FlashProfile,
-    session: &DeviceSession,
     name: &str,
     mut raw: PathBuf,
     mut owned: bool,
@@ -596,15 +712,16 @@ fn raw_to_logical_sparse(
     let take_ownership = |raw: &mut PathBuf, owned: &mut bool| -> Result<()> {
         if !*owned {
             let copy = profile.work_dir.join(format!("{}.raw.img", name));
-            session.logger.write(&format!("  │  需要补零，先把 {}.img 复制到工作目录", name));
+            ctx.logger.write(&format!("  │  需要补零，先把 {}.img 复制到工作目录", name));
+            (ctx.report)(&format!("正在复制 {} 镜像…", name), 0.0, None);
             std::fs::copy(&*raw, &copy).with_context(|| format!("复制 {:?} 失败", raw))?;
             *raw = copy;
             *owned = true;
         }
         Ok(())
     };
-    if session.dry_run {
-        session.logger.write(&format!(
+    if ctx.dry_run {
+        ctx.logger.write(&format!(
             "  ├─ [dry-run] img2simg {:?} -> {:?}",
             raw.file_name(),
             sparse.file_name()
@@ -621,25 +738,27 @@ fn raw_to_logical_sparse(
         take_ownership(&mut raw, &mut owned)?;
         let f = std::fs::OpenOptions::new().write(true).open(&raw)?;
         f.set_len(target_size)?;
-        session.logger.write(&format!(
-            "  │  {} 已补零到 {} 字节（避免 fastbootd 过小分区失败）",
+        ctx.logger.write(&format!(
+            "  │  {} 已补零到 {} 字节（满足最小分区大小，并留出 sparse 封装余量）",
             name, target_size
         ));
         out_size = target_size;
     }
 
     for attempt in 1..=3 {
-        session.logger.write(&format!(
+        ctx.cancelled()?;
+        ctx.logger.write(&format!(
             "  │  img2simg：{} → sparse…（第 {} 次尝试）",
             name, attempt
         ));
         let started = Instant::now();
-        session.activity(&format!("正在压缩 {} 镜像，大分区需要一两分钟…", name), None);
+        let text = format!("正在压缩 {} 镜像…", name);
+        (ctx.report)(&text, 0.0, None);
         let external = profile.uses_external_img2simg() && {
             let exe = profile.img2simg();
             let ok = crate::package::is_valid_windows_exe(&exe);
             if !ok {
-                session.logger.write(&format!(
+                ctx.logger.write(&format!(
                     "  │  刷机包里的 {:?} 已损坏或不是有效的 Windows 程序（可能解压不完整或被杀毒软件处理过），改用内置转换",
                     exe
                 ));
@@ -649,32 +768,47 @@ fn raw_to_logical_sparse(
         let external_ok = external && {
             let raw_str = raw.display().to_string();
             let sparse_str = sparse.display().to_string();
-            match run_process(&profile.img2simg(), &[&raw_str, &sparse_str], Some(&session.logger)) {
+            // 改版 img2simg 会输出扫描和写出的实时进度；刷机包自带的旧版不认识这个变量，照常转换
+            let meter = std::cell::RefCell::new(SpeedMeter::default());
+            let report = |line: &str| {
+                let Some((kind, record)) = parse_img2simg_record(line) else { return };
+                let speed = meter.borrow_mut().update(&record);
+                let phase = record.sent as f64 / record.total as f64;
+                let fraction = if kind == DetailKind::Scan { SCAN_SHARE * phase } else { SCAN_SHARE + (1.0 - SCAN_SHARE) * phase };
+                (ctx.report)(&text, fraction, Some(DetailProgress::from_record(kind, &record, speed)));
+            };
+            let opts = RunOptions {
+                envs: vec![(IMG2SIMG_PROGRESS_ENV.to_string(), "1".into())],
+                on_output: Some(&report),
+                ..Default::default()
+            };
+            match run_process_with(&profile.img2simg(), &[&raw_str, &sparse_str], Some(ctx.logger), opts) {
                 Ok(res) if res.code == 0 && sparse.metadata().map(|m| m.len() > 0).unwrap_or(false) => true,
                 Ok(res) => {
-                    session.logger.write(&format!(
+                    ctx.logger.write(&format!(
                         "  │  img2simg 转换 {} 失败（{}）：{}，改用内置转换",
                         name, res.code, res.text.trim()
                     ));
                     false
                 }
                 Err(e) => {
-                    session.logger.write(&format!("  │  无法运行 img2simg：{}，改用内置转换", e));
+                    ctx.logger.write(&format!("  │  无法运行 img2simg：{}，改用内置转换", e));
                     false
                 }
             }
         };
         if !external_ok {
             // 刷机包里的 img2simg 是 Windows 程序：其他系统、或它无法使用时用内置的转换
+            let mut meter = ProgressMeter::new(DetailKind::Pack);
             raw_to_sparse(&raw, sparse, |done, total| {
-                let pct = if total > 0 { done * 100 / total } else { 0 };
-                session.activity(&format!("正在压缩 {} 镜像（{}%）", name, pct), None);
+                let detail = meter.sample(done, total);
+                (ctx.report)(&text, done as f64 / total.max(1) as f64, Some(detail));
             })
             .with_context(|| format!("转换 {} 为 sparse 失败", name))?;
         }
 
         let sparse_bytes = sparse.metadata()?.len();
-        session.logger.write(&format!(
+        ctx.logger.write(&format!(
             "  │  img2simg 已完成：{} sparse 字节，耗时 {:.1} 秒",
             sparse_bytes,
             started.elapsed().as_secs_f64()
@@ -688,7 +822,7 @@ fn raw_to_logical_sparse(
         let f = std::fs::OpenOptions::new().write(true).open(&raw)?;
         f.set_len(safe_size)?;
         let _ = std::fs::remove_file(sparse);
-        session.logger.write(&format!(
+        ctx.logger.write(&format!(
             "  │  {} sparse 封装比逻辑分区大，已补零到 {} 字节后重试",
             name, safe_size
         ));
@@ -1076,11 +1210,10 @@ fn host_read_failure_message(name: &str, image: &Path, detail: &str) -> String {
 /// 把一个动态分区转换成 sparse 镜像，并像 fastboot 一样完整读一遍确认电脑能读出来。
 /// 读不出来时换一个文件名重新生成一次；仍然不行就报电脑读文件出错。返回 (镜像路径, 逻辑分区大小)。
 fn prepare_dynamic_sparse(
+    ctx: &ConvertCtx,
     profile: &FlashProfile,
-    session: &DeviceSession,
     part: &DynamicPartition,
     attempt_tag: &str,
-    app_handle: Option<&AppHandle>,
 ) -> Result<(PathBuf, u64)> {
     let data = part.data_file(&profile.super_dir);
     let mut last_error = String::new();
@@ -1088,22 +1221,28 @@ fn prepare_dynamic_sparse(
         let sparse = profile
             .work_dir
             .join(format!("{}{}{}.img", part.name, attempt_tag, if attempt == 1 { "" } else { ".regen" }));
-        let size = if part.raw_image {
-            convert_img_to_sparse(profile, session, &part.name, &data, &sparse, part.pad_to_bytes)?
-        } else {
-            convert_dat_to_sparse(profile, session, &part.name, &data, &sparse, part.pad_to_bytes, app_handle)?
-        };
-        if session.dry_run {
+        let size = ctx.within(0.0, VERIFY_FROM, |ctx| {
+            if part.raw_image {
+                img_to_logical_sparse(ctx, profile, &part.name, &data, &sparse, part.pad_to_bytes)
+            } else {
+                dat_to_logical_sparse(ctx, profile, &part.name, &data, &sparse, part.pad_to_bytes)
+            }
+        })?;
+        if ctx.dry_run {
             return Ok((sparse, size));
         }
-        session.activity(&format!("正在校验 {} 镜像…", part.name), None);
+        let text = format!("正在校验 {} 镜像…", part.name);
         let started = Instant::now();
-        match verify_sparse_image(&sparse, |done, total| {
-            let pct = if total > 0 { done * 100 / total } else { 0 };
-            session.activity(&format!("正在校验 {} 镜像（{}%）", part.name, pct), None);
-        }) {
+        let verified = ctx.within(VERIFY_FROM, 1.0, |ctx| {
+            (ctx.report)(&text, 0.0, None);
+            let mut meter = ProgressMeter::new(DetailKind::Verify);
+            verify_sparse_image(&sparse, |done, total| {
+                (ctx.report)(&text, done as f64 / total.max(1) as f64, Some(meter.sample(done, total)));
+            })
+        });
+        match verified {
             Ok(blocks) => {
-                session.logger.write(&format!(
+                ctx.logger.write(&format!(
                     "  │  已完整读出 {} 镜像校验通过（{} 块，耗时 {:.1} 秒）",
                     part.name,
                     blocks,
@@ -1113,13 +1252,13 @@ fn prepare_dynamic_sparse(
             }
             Err(e) => {
                 last_error = format!("{:#}", e);
-                session.logger.write(&format!(
+                ctx.logger.write(&format!(
                     "  │  [警告] 电脑读取 {} 镜像出错（第 {} 次）：{}",
                     part.name, attempt, last_error
                 ));
                 let _ = std::fs::remove_file(&sparse);
                 if attempt == 1 {
-                    session.logger.write("  │  换一个文件重新生成后再校验…");
+                    ctx.logger.write("  │  换一个文件重新生成后再校验…");
                 }
             }
         }
@@ -1127,11 +1266,150 @@ fn prepare_dynamic_sparse(
     bail!(host_read_failure_message(&part.name, &profile.work_dir, &last_error))
 }
 
-/// 单个动态分区内部各步骤占的比例：还原 DAT、压缩成 sparse，其余为刷入。
-const CONVERT_SHARE: f64 = 0.30;
-const SPARSE_SHARE: f64 = 0.15;
+/// 每个动态分区的工作量里“准备镜像”（转换 + 校验）占的比例，其余为刷入。
+/// 准备在后台进行，这部分进度随后台进展累加，不必等到刷到这个分区。
+const PREP_SHARE: f64 = 0.45;
+/// 准备镜像内部：校验从这个位置开始，之前是转换。
+const VERIFY_FROM: f64 = 0.92;
+/// 旧做法（先还原原始镜像）里还原约占转换的比例。
+const RESTORE_SHARE: f64 = 0.62;
+/// img2simg 里扫描原始镜像约占的比例，其余是写出 sparse 镜像。
+const SCAN_SHARE: f64 = 0.45;
+/// 后台准备进度最快这么久推送一次。
+const PREPARE_EVENT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// 后台准备镜像的当前状态。主线程刷写时用它累加整体进度，等待时用它显示进度。
+#[derive(Default)]
+struct PrepState {
+    text: String,
+    /// 当前分区准备的完成比例
+    fraction: f64,
+    /// 当前分区的字节权重
+    weight: f64,
+    detail: Option<DetailProgress>,
+    /// 已准备好的分区的字节权重之和
+    done_weight: f64,
+    /// 主线程正在等这个分区准备完成（界面上由主进度显示，不再单独显示后台进度）
+    waited: bool,
+}
+
+impl PrepState {
+    fn progress_weight(&self) -> f64 {
+        self.done_weight + self.weight * self.fraction
+    }
+}
+
+/// 推送给前端的 `flash_prepare` 事件：后台正在准备哪个分区的镜像。
+#[derive(Clone, Serialize)]
+struct PrepareEvent {
+    name: String,
+    /// 这个分区的准备进度（0–100）
+    percent: f64,
+    done: bool,
+    waited: bool,
+}
+
+/// 在后台依次准备各动态分区的 sparse 镜像，每准备好一个就交给主线程刷写。
+/// 通道没有缓冲：交出一个之前不会开始下一个，所以同时最多只有“正在刷写的”和“准备好待刷的”两份镜像。
+fn prepare_worker(
+    profile: &FlashProfile,
+    logger: &Logger,
+    dry_run: bool,
+    shared: &Mutex<PrepState>,
+    cancel: &AtomicBool,
+    tx: SyncSender<Result<(PathBuf, u64)>>,
+) {
+    let total = profile.dynamic_partitions.len();
+    for (i, part) in profile.dynamic_partitions.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        {
+            let mut st = shared.lock().unwrap();
+            st.text = format!("正在准备 {} 镜像…", part.name);
+            st.fraction = 0.0;
+            st.weight = part.dat_bytes.max(1) as f64;
+            st.detail = None;
+        }
+        logger.write(&format!("  ├─ 后台准备 [{}/{}] {} 镜像", i + 1, total, part.name));
+        let last_emit = std::cell::Cell::new(None::<Instant>);
+        let report = |text: &str, fraction: f64, detail: Option<DetailProgress>| {
+            let waited = {
+                let mut st = shared.lock().unwrap();
+                st.text = text.to_string();
+                st.fraction = fraction.clamp(0.0, 1.0);
+                st.detail = detail;
+                st.waited
+            };
+            if last_emit.get().is_none_or(|at| at.elapsed() >= PREPARE_EVENT_INTERVAL) {
+                last_emit.set(Some(Instant::now()));
+                logger.emit(
+                    "flash_prepare",
+                    PrepareEvent { name: part.name.clone(), percent: fraction.clamp(0.0, 1.0) * 100.0, done: false, waited },
+                );
+            }
+        };
+        let ctx = ConvertCtx { logger, dry_run, report: &report, cancel: Some(cancel) };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare_dynamic_sparse(&ctx, profile, part, "")))
+            .unwrap_or_else(|_| Err(anyhow!("准备 {} 镜像时内部出错", part.name)));
+        {
+            let mut st = shared.lock().unwrap();
+            if result.is_ok() {
+                st.done_weight += st.weight;
+            }
+            st.fraction = 0.0;
+            st.detail = None;
+        }
+        logger.emit("flash_prepare", PrepareEvent { name: part.name.clone(), percent: 100.0, done: true, waited: false });
+        let failed = result.is_err();
+        if let Err(SendError(unsent)) = tx.send(result) {
+            // 主线程已经不要了（刷入出错）：删掉刚生成的镜像
+            if let Ok((path, _)) = unsent {
+                let _ = std::fs::remove_file(path);
+            }
+            return;
+        }
+        if failed {
+            return;
+        }
+    }
+}
+
+/// 等后台交出分区 `part` 的镜像。还没准备好时，把后台的转换进度当作当前动作显示。
+fn wait_prepared(
+    session: &DeviceSession,
+    rx: &Receiver<Result<(PathBuf, u64)>>,
+    shared: &Mutex<PrepState>,
+    part: &DynamicPartition,
+) -> Result<(PathBuf, u64)> {
+    let mut waited = false;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(result) => {
+                shared.lock().unwrap().waited = false;
+                if waited {
+                    session.logger.write(&format!("  │  {} 镜像已准备好", part.name));
+                }
+                return result;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let (text, detail) = {
+                    let mut st = shared.lock().unwrap();
+                    st.waited = true;
+                    (st.text.clone(), st.detail.clone())
+                };
+                waited = true;
+                session.activity_detail(&text, Some(0.0), detail);
+            }
+            Err(RecvTimeoutError::Disconnected) => bail!("准备 {} 镜像的后台任务意外结束", part.name),
+        }
+    }
+}
 
 /// 刷入 super 和全部动态分区。`progress` 是这一阶段在整体进度里的 (起点, 终点) 百分比。
+///
+/// 镜像准备（DAT 转 sparse、校验）在后台线程里提前进行：手机重启进 fastbootd、写入上一个分区时，
+/// 电脑已经在准备下一个分区，刷到它时通常可以直接发送。
 pub fn flash_dynamic_partitions(
     profile: &FlashProfile,
     session: &mut DeviceSession,
@@ -1144,48 +1422,97 @@ pub fn flash_dynamic_partitions(
     let parts_start = start + width * 0.05;
     let parts_width = width * 0.95;
 
+    session.begin_unit();
     session.set_scope(start, width * 0.03);
     session.activity("正在准备空 super 镜像…", Some(0.0));
+    let _ = std::fs::remove_dir_all(&profile.work_dir);
     let empty_super = prepare_empty_super_flash_image(profile, session, app_handle)?;
     flash_empty_super_bootloader(session, &empty_super)?;
-
-    session.clear_scope();
-    session.enter_fastbootd()?;
-
-    clear_profile_logical_partitions(profile, session);
-
-    let _ = std::fs::remove_dir_all(&profile.work_dir);
+    if empty_super.starts_with(&profile.work_dir) {
+        let _ = std::fs::remove_file(&empty_super);
+    }
     std::fs::create_dir_all(&profile.work_dir)?;
 
+    let total_bytes: f64 = profile.dynamic_partitions.iter().map(|p| p.dat_bytes.max(1) as f64).sum();
+    let prep_width = parts_width * PREP_SHARE;
+    let flash_width = parts_width * (1.0 - PREP_SHARE);
+
+    let shared = Arc::new(Mutex::new(PrepState::default()));
+    let cancel = AtomicBool::new(false);
+    let (tx, rx) = sync_channel::<Result<(PathBuf, u64)>>(0);
+    let logger = session.logger.clone();
+    let dry_run = session.dry_run;
+
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| prepare_worker(profile, &logger, dry_run, &shared, &cancel, tx));
+
+        // 整体进度 = 已刷写的部分 + 后台已准备的部分
+        let bonus_state = Arc::clone(&shared);
+        session.set_percent_bonus(Some(Box::new(move || {
+            prep_width * bonus_state.lock().unwrap().progress_weight() / total_bytes
+        })));
+        // rx 交给刷写流程：它一结束（无论成败）通道就关闭，后台线程不会卡在交付上
+        let flashed = flash_prepared_partitions(profile, session, rx, &shared, (parts_start, flash_width, total_bytes));
+        if flashed.is_err() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        session.set_percent_bonus(None);
+        flashed
+    });
+    session.clear_scope();
+    if result.is_err() {
+        // 后台可能留下没刷的镜像
+        let _ = std::fs::remove_dir_all(&profile.work_dir);
+    }
+    result?;
+
+    let _ = std::fs::remove_dir_all(&profile.work_dir);
+
+    session.run_fastboot(&["reboot", "bootloader"], Some("返回 bootloader"), false)?;
+    if !session.dry_run {
+        session.wait_for_mode(false, 90)?;
+    }
+
+    Ok(())
+}
+
+/// 进入 fastbootd，清理旧逻辑分区，然后依次刷写后台准备好的镜像。
+/// `layout` 是 (分区部分起点, 刷写部分总宽度, 全部分区字节权重)。
+fn flash_prepared_partitions(
+    profile: &FlashProfile,
+    session: &mut DeviceSession,
+    rx: Receiver<Result<(PathBuf, u64)>>,
+    shared: &Mutex<PrepState>,
+    layout: (f64, f64, f64),
+) -> Result<()> {
+    let (parts_start, flash_width, total_bytes) = layout;
+    session.clear_scope();
+    session.enter_fastbootd()?;
+    clear_profile_logical_partitions(profile, session);
+
     let total = profile.dynamic_partitions.len();
-    let total_bytes: u64 = profile.dynamic_partitions.iter().map(|p| p.dat_bytes.max(1)).sum();
-    let mut done_bytes = 0u64;
+    let mut flashed_bytes = 0f64;
     for (i, part) in profile.dynamic_partitions.iter().enumerate() {
         let index = i + 1;
         let target = format!("{}{}", part.name, profile.slot_suffix);
+        let weight = part.dat_bytes.max(1) as f64;
         session.logger.write(&format!(
-            "  ├─ [{}/{}] 转换与刷写 {} {} → sparse",
+            "  ├─ [{}/{}] 刷写 {}（{}）",
             index,
             total,
-            part.name,
+            target,
             if part.raw_image { "IMG" } else { "DAT" }
         ));
+        session.begin_unit();
+        let part_start = parts_start + flash_width * flashed_bytes / total_bytes;
+        let part_width = flash_width * weight / total_bytes;
+        session.logger.emit(
+            "flash_step",
+            serde_json::json!({ "index": index, "total": total, "label": format!("写入 {}", part.name), "percent": part_start }),
+        );
+        session.set_scope(part_start, part_width);
+        let (sparse, flashed_size) = wait_prepared(session, &rx, shared, part)?;
 
-        let part_start = parts_start + parts_width * (done_bytes as f64 / total_bytes as f64);
-        let part_width = parts_width * (part.dat_bytes.max(1) as f64 / total_bytes as f64);
-        if let Some(h) = app_handle {
-            let _ = h.emit(
-                "flash_step",
-                serde_json::json!({ "index": index, "total": total, "label": format!("写入 {}", part.name), "percent": part_start }),
-            );
-        }
-
-        session.set_scope(part_start, part_width * CONVERT_SHARE);
-        let (sparse, flashed_size) = prepare_dynamic_sparse(profile, session, part, "", app_handle)?;
-
-        let flash_start = part_start + part_width * (CONVERT_SHARE + SPARSE_SHARE);
-        let flash_width = part_width * (1.0 - CONVERT_SHARE - SPARSE_SHARE);
-        session.set_scope(flash_start, flash_width);
         session.activity(&format!("正在刷入 {}…", target), Some(0.0));
         if let Err(e) = flash_dynamic_partition_image(session, &target, &sparse, flashed_size) {
             let detail = format!("{:#}", e);
@@ -1198,9 +1525,9 @@ pub fn flash_dynamic_partitions(
                 "  │  [警告] fastboot 在电脑上读取 {} 镜像出错，不是手机的问题；重新生成镜像后再刷一次",
                 part.name
             ));
-            session.set_scope(part_start, part_width * CONVERT_SHARE);
-            let (retry, retry_size) = prepare_dynamic_sparse(profile, session, part, ".retry", app_handle)?;
-            session.set_scope(flash_start, flash_width);
+            let report = |text: &str, _: f64, detail: Option<DetailProgress>| session.activity_detail(text, Some(0.0), detail);
+            let ctx = ConvertCtx { logger: &session.logger, dry_run: session.dry_run, report: &report, cancel: None };
+            let (retry, retry_size) = prepare_dynamic_sparse(&ctx, profile, part, ".retry")?;
             session.activity(&format!("正在重新刷入 {}…", target), Some(0.0));
             if let Err(e2) = flash_dynamic_partition_image(session, &target, &retry, retry_size) {
                 let detail2 = format!("{:#}", e2);
@@ -1214,17 +1541,8 @@ pub fn flash_dynamic_partitions(
         } else {
             let _ = std::fs::remove_file(&sparse);
         }
-        done_bytes += part.dat_bytes.max(1);
+        flashed_bytes += weight;
     }
-    session.clear_scope();
-
-    let _ = std::fs::remove_dir_all(&profile.work_dir);
-
-    session.run_fastboot(&["reboot", "bootloader"], Some("返回 bootloader"), false)?;
-    if !session.dry_run {
-        session.wait_for_mode(false, 90)?;
-    }
-
     Ok(())
 }
 
@@ -1275,6 +1593,7 @@ const STAGE_PERCENT: [f64; 7] = [0.0, 2.0, 9.0, 13.0, 93.0, 98.0, 100.0];
 fn run_image_ops(profile: &FlashProfile, session: &DeviceSession, ops: &[ImageOp], start: f64, end: f64) -> Result<()> {
     let step = (end - start) / ops.len().max(1) as f64;
     for (i, op) in ops.iter().enumerate() {
+        session.begin_unit();
         session.set_scope(start + step * i as f64, step);
         run_image_op(profile, session, op)?;
     }
