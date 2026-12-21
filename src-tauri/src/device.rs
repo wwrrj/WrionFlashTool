@@ -830,6 +830,13 @@ impl DeviceSession {
         self.emit(text, percent, false, detail, None);
     }
 
+    /// 等到手机后调用：界面正显示“等待手机”时换成普通动作。
+    fn end_waiting(&self) {
+        if self.waiting_shown.get() {
+            self.emit_activity("手机已连接", None, false);
+        }
+    }
+
     fn emit_activity(&self, text: &str, percent: Option<f64>, waiting: bool) {
         self.emit(text, percent, waiting, None, None);
     }
@@ -1022,6 +1029,10 @@ impl DeviceSession {
                 ..Default::default()
             },
         )?;
+        if !run.quiet && self.waiting_shown.get() && res.code != NO_DEVICE_CODE {
+            // 命令期间 fastboot 等过手机（“< waiting for …>”），现在手机已回应：结束界面上的等待状态
+            self.emit_activity(run.label.unwrap_or("手机已连接，继续刷入…"), None, false);
+        }
         if res.code != 0 && !run.allow_failure {
             let name = run.label.unwrap_or("fastboot");
             if res.code == NO_DEVICE_CODE {
@@ -1109,6 +1120,7 @@ impl DeviceSession {
         while start.elapsed() < Duration::from_secs(timeout_secs) {
             let devs = self.list_fastboot_serials()?;
             if !devs.is_empty() {
+                self.end_waiting();
                 return Ok(devs);
             }
             self.emit_activity(&format!("等待手机进入 Fastboot… 已等待 {} 秒", start.elapsed().as_secs()), None, true);
@@ -1126,6 +1138,7 @@ impl DeviceSession {
         while start.elapsed() < Duration::from_secs(timeout_secs) {
             let devices = self.list_fastboot_serials()?;
             if devices.iter().any(|serial| serial == chosen_serial) {
+                self.end_waiting();
                 return Ok(chosen_serial.to_string());
             }
             self.emit_activity(&format!("等待手机进入 Fastboot… 已等待 {} 秒", start.elapsed().as_secs()), None, true);
@@ -1201,6 +1214,8 @@ impl DeviceSession {
             thread::sleep(Duration::from_secs(1));
             let mode = self.probe_mode();
             if mode == Some(want_userspace) {
+                // 结束界面上的等待状态（等待提示、驱动提示的计时都以它为准）
+                self.emit_activity(&format!("手机已进入 {}", mode_name), None, false);
                 finish_driver_prompt(driver_missing);
                 if driver_missing {
                     self.logger.write("  │  USB 驱动已生效，手机已识别，继续刷入");
