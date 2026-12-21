@@ -1,0 +1,225 @@
+diff --git a/libsparse/img2simg.cpp b/libsparse/img2simg.cpp
+index c390506..e86a762 100644
+--- a/libsparse/img2simg.cpp
++++ b/libsparse/img2simg.cpp
+@@ -26,6 +26,8 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#include <chrono>
++
+ #include <sparse/sparse.h>
+ 
+ #ifndef O_BINARY
+@@ -37,6 +39,56 @@
+ #define off64_t off_t
+ #endif
+ 
++/*
++ * Byte-level progress (not upstream): with IMG2SIMG_PROGRESS=1 in the
++ * environment, write machine-readable records to stdout:
++ *
++ *   IMG2SIMG_PROGRESS <scan|write> <done_bytes> <total_bytes> <elapsed_ms>
++ *
++ * "scan" covers reading the raw image, "write" covers emitting the sparse
++ * image (payload bytes only; fill chunks are free). elapsed_ms restarts with
++ * each phase. At most one record every 200 ms per phase, plus the first and
++ * last record of each phase. Disabled when the output goes to stdout.
++ */
++namespace {
++
++using ProgressClock = std::chrono::steady_clock;
++
++struct ProgressState {
++  int phase = -1;
++  int64_t last_done = -1;
++  ProgressClock::time_point phase_start;
++  ProgressClock::time_point last_report;
++};
++
++void report_progress(enum sparse_progress_phase phase, int64_t done, int64_t total, void* priv) {
++  ProgressState* st = static_cast<ProgressState*>(priv);
++  auto now = ProgressClock::now();
++  bool first = st->phase != phase;
++  if (first) {
++    st->phase = phase;
++    st->phase_start = now;
++    st->last_done = -1;
++  }
++  bool last = done >= total;
++  if (!first && !last && now - st->last_report < std::chrono::milliseconds(200)) return;
++  if (done == st->last_done) return;
++  long long elapsed =
++      std::chrono::duration_cast<std::chrono::milliseconds>(now - st->phase_start).count();
++  printf("IMG2SIMG_PROGRESS %s %lld %lld %lld\n", phase == SPARSE_PROGRESS_READ ? "scan" : "write",
++         static_cast<long long>(done), static_cast<long long>(total), elapsed);
++  fflush(stdout);
++  st->last_done = done;
++  st->last_report = now;
++}
++
++bool progress_enabled() {
++  const char* value = getenv("IMG2SIMG_PROGRESS");
++  return value != nullptr && value[0] != '\0' && strcmp(value, "0") != 0;
++}
++
++}  // namespace
++
+ void usage() {
+   fprintf(stderr, "Usage: img2simg [-s] <raw_image_file> <sparse_image_file> [<block_size>]\n");
+ }
+@@ -112,6 +164,10 @@ int main(int argc, char* argv[]) {
+   }
+ 
+   sparse_file_verbose(s);
++  ProgressState progress_state;
++  if (out != STDOUT_FILENO && progress_enabled()) {
++    sparse_file_set_progress(s, report_progress, &progress_state);
++  }
+   ret = sparse_file_read(s, in, mode, false);
+   if (ret) {
+     fprintf(stderr, "Failed to read file\n");
+diff --git a/libsparse/include/sparse/sparse.h b/libsparse/include/sparse/sparse.h
+index 7c52c3f..e2795f2 100644
+--- a/libsparse/include/sparse/sparse.h
++++ b/libsparse/include/sparse/sparse.h
+@@ -324,6 +324,35 @@ struct sparse_file *sparse_file_import_auto(int fd, bool crc, bool verbose);
+ int sparse_file_resparse(struct sparse_file *in_s, unsigned int max_len,
+ 		struct sparse_file **out_s, int out_s_count);
+ 
++/**
++ * enum sparse_progress_phase - which operation a progress report refers to
++ *
++ * SPARSE_PROGRESS_READ:  sparse_file_read() scanning a raw image
++ *                        (done/total are bytes of the input image)
++ * SPARSE_PROGRESS_WRITE: sparse_file_write()/sparse_file_callback() emitting
++ *                        chunks (done/total are payload bytes: data that has
++ *                        to be copied, fill/skip chunks count as zero)
++ */
++enum sparse_progress_phase {
++	SPARSE_PROGRESS_READ = 0,
++	SPARSE_PROGRESS_WRITE = 1,
++};
++
++/**
++ * sparse_file_set_progress - report progress of long operations
++ *
++ * @s - sparse file cookie
++ * @progress - called periodically (at least every few MiB and at the end of
++ *             each phase); NULL disables reporting
++ * @priv - passed through to @progress
++ *
++ * Not part of upstream libsparse (added for byte-level progress in img2simg).
++ */
++void sparse_file_set_progress(struct sparse_file *s,
++		void (*progress)(enum sparse_progress_phase phase, int64_t done, int64_t total,
++				void *priv),
++		void *priv);
++
+ /**
+  * sparse_file_verbose - set a sparse file cookie to print verbose errors
+  *
+diff --git a/libsparse/sparse.cpp b/libsparse/sparse.cpp
+index dba3a27..f0a768e 100644
+--- a/libsparse/sparse.cpp
++++ b/libsparse/sparse.cpp
+@@ -27,6 +27,14 @@
+ #include "sparse_defs.h"
+ #include "sparse_format.h"
+ 
++void sparse_file_set_progress(struct sparse_file* s,
++                              void (*progress)(enum sparse_progress_phase phase, int64_t done,
++                                               int64_t total, void* priv),
++                              void* priv) {
++  s->progress = progress;
++  s->progress_priv = priv;
++}
++
+ struct sparse_file* sparse_file_new(unsigned int block_size, int64_t len) {
+   struct sparse_file* s = reinterpret_cast<sparse_file*>(calloc(sizeof(struct sparse_file), 1));
+   if (!s) {
+@@ -111,11 +119,24 @@ static int sparse_file_write_block(struct output_file* out, struct backed_block*
+   return ret;
+ }
+ 
++static bool backed_block_has_payload(struct backed_block* bb) {
++  return backed_block_type(bb) != BACKED_BLOCK_FILL;
++}
++
+ static int write_all_blocks(struct sparse_file* s, struct output_file* out) {
+   struct backed_block* bb;
+   unsigned int last_block = 0;
+   int64_t pad;
+   int ret = 0;
++  int64_t payload_total = 0;
++  int64_t payload_done = 0;
++
++  if (s->progress) {
++    for (bb = backed_block_iter_new(s->backed_block_list); bb; bb = backed_block_iter_next(bb)) {
++      if (backed_block_has_payload(bb)) payload_total += backed_block_len(bb);
++    }
++    s->progress(SPARSE_PROGRESS_WRITE, 0, payload_total, s->progress_priv);
++  }
+ 
+   for (bb = backed_block_iter_new(s->backed_block_list); bb; bb = backed_block_iter_next(bb)) {
+     if (backed_block_block(bb) > last_block) {
+@@ -127,6 +148,10 @@ static int write_all_blocks(struct sparse_file* s, struct output_file* out) {
+     ret = sparse_file_write_block(out, bb);
+     if (ret) return ret;
+     last_block = backed_block_block(bb) + DIV_ROUND_UP(backed_block_len(bb), s->block_size);
++    if (s->progress && backed_block_has_payload(bb)) {
++      payload_done += backed_block_len(bb);
++      s->progress(SPARSE_PROGRESS_WRITE, payload_done, payload_total, s->progress_priv);
++    }
+   }
+ 
+   pad = s->len - (int64_t)last_block * s->block_size;
+diff --git a/libsparse/sparse_file.h b/libsparse/sparse_file.h
+index e565f63..89f69b9 100644
+--- a/libsparse/sparse_file.h
++++ b/libsparse/sparse_file.h
+@@ -30,6 +30,10 @@ struct sparse_file {
+ 
+   struct backed_block_list* backed_block_list;
+   struct output_file* out;
++
++  /* Optional progress callback, see sparse_file_set_progress(). */
++  void (*progress)(enum sparse_progress_phase phase, int64_t done, int64_t total, void* priv);
++  void* progress_priv;
+ };
+ 
+ #ifdef __cplusplus
+diff --git a/libsparse/sparse_read.cpp b/libsparse/sparse_read.cpp
+index 44f7557..b5fd33f 100644
+--- a/libsparse/sparse_read.cpp
++++ b/libsparse/sparse_read.cpp
+@@ -464,12 +464,19 @@ static int do_sparse_file_read_normal(struct sparse_file* s, int fd, uint32_t* b
+   unsigned int to_read;
+   unsigned int i;
+   bool sparse_block;
++  /* Report scan progress every this many bytes. */
++  constexpr int64_t kProgressStep = 4 * 1024 * 1024;
++  int64_t next_report = offset;
+ 
+   if (!buf) {
+     return -ENOMEM;
+   }
+ 
+   while (remain > 0) {
++    if (s->progress && offset >= next_report) {
++      s->progress(SPARSE_PROGRESS_READ, offset, s->len, s->progress_priv);
++      next_report = offset + kProgressStep;
++    }
+     to_read = std::min(remain, (int64_t)(s->block_size));
+     ret = read_all(fd, buf, to_read);
+     if (ret < 0) {
+@@ -501,6 +508,9 @@ static int do_sparse_file_read_normal(struct sparse_file* s, int fd, uint32_t* b
+     block++;
+   }
+ 
++  if (s->progress) {
++    s->progress(SPARSE_PROGRESS_READ, offset, s->len, s->progress_priv);
++  }
+   return 0;
+ }
+ 

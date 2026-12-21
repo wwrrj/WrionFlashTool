@@ -1,0 +1,291 @@
+diff --git a/fastboot/Android.bp b/fastboot/Android.bp
+index c0f1bdf..272b828 100644
+--- a/fastboot/Android.bp
++++ b/fastboot/Android.bp
+@@ -299,6 +299,7 @@ cc_library_host_static {
+         "util.cpp",
+         "vendor_boot_img_utils.cpp",
+         "task.cpp",
++        "transfer_progress.cpp",
+     ],
+ 
+     // Only version the final binaries
+diff --git a/fastboot/fastboot_driver.cpp b/fastboot/fastboot_driver.cpp
+index 71d6348..3237056 100644
+--- a/fastboot/fastboot_driver.cpp
++++ b/fastboot/fastboot_driver.cpp
+@@ -50,6 +50,7 @@
+ #include <storage_literals/storage_literals.h>
+ 
+ #include "constants.h"
++#include "transfer_progress.h"
+ #include "transport.h"
+ 
+ using android::base::StringPrintf;
+@@ -57,6 +58,14 @@ using namespace android::storage_literals;
+ 
+ namespace fastboot {
+ 
++namespace {
++// Opens a byte-level progress report for one download (see transfer_progress.h).
++struct TransferProgressScope {
++    explicit TransferProgressScope(uint64_t total) { progress::Begin(total); }
++    ~TransferProgressScope() { progress::End(); }
++};
++}  // namespace
++
+ /*************************** PUBLIC *******************************/
+ FastBootDriver::FastBootDriver(std::unique_ptr<Transport> transport,
+                                DriverCallbacks driver_callbacks, bool no_checks)
+@@ -198,8 +207,11 @@ RetCode FastBootDriver::Download(android::base::borrowed_fd fd, size_t size, std
+     }
+ 
+     // Write the buffer
+-    if ((ret = SendBuffer(fd, size))) {
+-        return ret;
++    {
++        TransferProgressScope progress_scope(size);
++        if ((ret = SendBuffer(fd, size))) {
++            return ret;
++        }
+     }
+ 
+     // Wait for response
+@@ -228,8 +240,11 @@ RetCode FastBootDriver::Download(const std::vector<char>& buf, std::string* resp
+     }
+ 
+     // Write the buffer
+-    if ((ret = SendBuffer(buf))) {
+-        return ret;
++    {
++        TransferProgressScope progress_scope(buf.size());
++        if ((ret = SendBuffer(buf))) {
++            return ret;
++        }
+     }
+ 
+     // Wait for response
+@@ -273,6 +288,7 @@ RetCode FastBootDriver::Download(sparse_file* s, bool use_crc, std::string* resp
+         return data->self->SparseWriteCallback(data->tpbuf, cbuf, len);
+     };
+ 
++    TransferProgressScope progress_scope(u32size);
+     int err = sparse_file_callback(s, true, use_crc, cb, &cb_priv);
+     if (err < 0) {
+         if (error_.empty()) {
+@@ -289,6 +305,7 @@ RetCode FastBootDriver::Download(sparse_file* s, bool use_crc, std::string* resp
+     if (cb_priv.tpbuf.size() && (ret = SendBuffer(cb_priv.tpbuf))) {
+         return ret;
+     }
++    progress::End();
+ 
+     return HandleResponse(response, info);
+ }
+@@ -581,6 +598,7 @@ RetCode FastBootDriver::SendBuffer(const void* buf, size_t size) {
+         return BAD_ARG;
+     }
+     // Write the buffer
++    const uint64_t sent_before = progress::Sent();
+     auto tmp = transport_->Write(buf, size);
+ 
+     if (!tmp.ok()) {
+@@ -592,6 +610,7 @@ RetCode FastBootDriver::SendBuffer(const void* buf, size_t size) {
+         return IO_ERROR;
+     }
+ 
++    progress::SetSent(sent_before + size);
+     return SUCCESS;
+ }
+ 
+diff --git a/fastboot/transfer_progress.cpp b/fastboot/transfer_progress.cpp
+new file mode 100644
+index 0000000..ef09beb
+--- /dev/null
++++ b/fastboot/transfer_progress.cpp
+@@ -0,0 +1,96 @@
++/*
++ * See transfer_progress.h.
++ */
++
++#include "transfer_progress.h"
++
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <chrono>
++
++namespace fastboot {
++namespace progress {
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr auto kReportInterval = std::chrono::milliseconds(200);
++
++struct State {
++    bool active = false;
++    uint64_t total = 0;
++    uint64_t sent = 0;
++    uint64_t last_reported = UINT64_MAX;
++    Clock::time_point start;
++    Clock::time_point last_report;
++};
++
++State g_state;
++
++bool Enabled() {
++    static const bool enabled = [] {
++        const char* value = getenv("FASTBOOT_PROGRESS");
++        return value != nullptr && value[0] != '\0' && strcmp(value, "0") != 0;
++    }();
++    return enabled;
++}
++
++void Report(Clock::time_point now) {
++    if (g_state.sent == g_state.last_reported) return;
++    auto elapsed =
++            std::chrono::duration_cast<std::chrono::milliseconds>(now - g_state.start).count();
++    fprintf(stdout, "FASTBOOT_PROGRESS %" PRIu64 " %" PRIu64 " %lld\n", g_state.sent,
++            g_state.total, static_cast<long long>(elapsed));
++    fflush(stdout);
++    g_state.last_reported = g_state.sent;
++    g_state.last_report = now;
++}
++
++void MaybeReport() {
++    auto now = Clock::now();
++    if (g_state.sent >= g_state.total || now - g_state.last_report >= kReportInterval) {
++        Report(now);
++    }
++}
++
++}  // namespace
++
++void Begin(uint64_t total) {
++    if (!Enabled()) return;
++    if (g_state.active) End();
++    g_state = State{};
++    g_state.active = true;
++    g_state.total = total;
++    g_state.start = Clock::now();
++    Report(g_state.start);
++}
++
++void Advance(size_t bytes) {
++    if (!g_state.active) return;
++    g_state.sent += bytes;
++    if (g_state.sent > g_state.total) g_state.sent = g_state.total;
++    MaybeReport();
++}
++
++void SetSent(uint64_t sent) {
++    if (!g_state.active) return;
++    g_state.sent = sent > g_state.total ? g_state.total : sent;
++    MaybeReport();
++}
++
++uint64_t Sent() {
++    return g_state.active ? g_state.sent : 0;
++}
++
++void End() {
++    if (!g_state.active) return;
++    Report(Clock::now());
++    g_state.active = false;
++}
++
++}  // namespace progress
++}  // namespace fastboot
+diff --git a/fastboot/transfer_progress.h b/fastboot/transfer_progress.h
+new file mode 100644
+index 0000000..1917925
+--- /dev/null
++++ b/fastboot/transfer_progress.h
+@@ -0,0 +1,44 @@
++/*
++ * Byte-level transfer progress for fastboot downloads.
++ *
++ * Upstream fastboot only reports "Sending ... OKAY" per sparse chunk, so a
++ * single large chunk looks frozen for tens of seconds. When the environment
++ * variable FASTBOOT_PROGRESS=1 is set, this module writes machine-readable
++ * progress records to stdout while data is being sent:
++ *
++ *   FASTBOOT_PROGRESS <sent_bytes> <total_bytes> <elapsed_ms>
++ *
++ * One record when a transfer starts (sent=0), then at most every
++ * kReportInterval while bytes flow, and a final record when it completes.
++ * Without the environment variable nothing is printed and behavior is
++ * identical to upstream. stderr output is never touched.
++ */
++
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace fastboot {
++namespace progress {
++
++// Start tracking one download of `total` bytes (called after the device
++// accepted "download:"). Any transfer still open is closed first.
++void Begin(uint64_t total);
++
++// Called by USB transports after each bulk write completes, so progress
++// moves inside one large Transport::Write call.
++void Advance(size_t bytes);
++
++// Called after a whole SendBuffer() write succeeded: snaps the counter to
++// the exact number of bytes sent so far for this download.
++void SetSent(uint64_t sent);
++
++// Bytes sent so far in the current download (0 when none is open).
++uint64_t Sent();
++
++// Finish the current download: prints the final record if anything was sent.
++void End();
++
++}  // namespace progress
++}  // namespace fastboot
+diff --git a/fastboot/usb_osx.cpp b/fastboot/usb_osx.cpp
+index cef2932..a838416 100644
+--- a/fastboot/usb_osx.cpp
++++ b/fastboot/usb_osx.cpp
+@@ -39,6 +39,7 @@
+ 
+ #include <android-base/stringprintf.h>
+ 
++#include "transfer_progress.h"
+ #include "usb.h"
+ 
+ using android::base::Error;
+@@ -592,6 +593,7 @@ Result<size_t> OsxUsbTransport::Write(const void* data, size_t len) {
+ 
+         lenRemaining -= lenToSend;
+         data = (const char*)data + lenToSend;
++        fastboot::progress::Advance(lenToSend);
+     }
+ #endif
+ 
+diff --git a/fastboot/usb_windows.cpp b/fastboot/usb_windows.cpp
+index 8553b11..88a10a4 100644
+--- a/fastboot/usb_windows.cpp
++++ b/fastboot/usb_windows.cpp
+@@ -36,6 +36,7 @@
+ #include <memory>
+ #include <string>
+ 
++#include "transfer_progress.h"
+ #include "usb.h"
+ #include "win_error.h"
+ 
+@@ -179,6 +180,7 @@ Result<size_t> WindowsUsbTransport::Write(const void* data, size_t len) {
+             count += written;
+             len -= written;
+             data = (const char *)data + written;
++            fastboot::progress::Advance(written);
+ 
+             if (len == 0)
+                 return count;
