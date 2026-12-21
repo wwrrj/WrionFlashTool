@@ -26,6 +26,8 @@ pub fn exe(name: &str) -> String {
 }
 
 /// (文件名, 内容)，来自 platform-tools 36.0.1（Windows）。
+/// 其中 fastboot.exe 是 tools/fastboot 里自编译的 37.0.1 改版：设置 FASTBOOT_PROGRESS=1 时
+/// 额外输出逐字节发送进度，其余行为与官方一致（32 位，与官方 AdbWinApi.dll 配套）。
 #[cfg(windows)]
 const EMBEDDED: &[(&str, &[u8])] = embed!["platform-tools":
     "fastboot.exe",
