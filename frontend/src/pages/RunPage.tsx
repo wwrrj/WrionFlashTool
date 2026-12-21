@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Clock, Layers, Loader2, ShieldAlert, Usb } from 'lucide-react';
+import { Clock, Layers, Loader2, ScrollText, ShieldAlert, Usb } from 'lucide-react';
 import { DetailReveal } from '../components/ActivityDetail';
 import { Reveal, SwapText } from '../components/Motion';
 import { PageFrame } from '../components/PageFrame';
 import { ProgressBar } from '../components/ProgressBar';
-import { LogTail, StepTimeline } from '../components/StepTimeline';
+import { LogButton } from '../components/LogButton';
+import { StepTimeline } from '../components/StepTimeline';
 import { useBackgroundPrep } from '../hooks/useBackgroundPrep';
 import { useDetailRow } from '../hooks/useDetailRow';
 import { useNow, useSteady } from '../hooks/useFlashEvents';
@@ -38,6 +39,8 @@ const SLOW_WAIT_MS = 20_000;
 const LONG_STEP_MS = 8_000;
 /** 当前动作文字最快这么久换一次：小分区连续刷写时文字依次淡入淡出，而不是闪烁。 */
 const ACTIVITY_REFRESH_MS = 400;
+/** 这么久既没有新的进度事件，也没有新的日志，就认为可能卡住了，引导用户查看日志。 */
+const STALL_MS = 60_000;
 
 export function RunPage({ preparing, extraLabel, stage, step, percent, activity: liveActivity, startedAt, logs, onShowLogs, onInstallDriver }: RunPageProps) {
   const activity = useSteady(liveActivity, ACTIVITY_REFRESH_MS);
@@ -64,6 +67,12 @@ export function RunPage({ preparing, extraLabel, stage, step, percent, activity:
   }, [liveActivity]);
   // 写入系统分区时一块数据要传几十秒，官方 fastboot 期间没有更细的进度可以显示
   const bigTransfer = running && (current === 4 || /super/i.test(step?.label ?? ''));
+  // 最近一次“还活着”的迹象：任何进度事件或新日志。等待手机时有专门的提示，不算卡住
+  const [aliveAt, setAliveAt] = useState(() => Date.now());
+  const lastLog = logs[logs.length - 1];
+  useEffect(() => { setAliveAt(Date.now()); }, [liveActivity, lastLog, logs.length, current]);
+  const quietFor = now - aliveAt;
+  const stalled = running && !activity?.waiting && quietFor > STALL_MS;
   // 后台提前准备的下一个分区镜像（动态分区阶段）
   const flashingPart = step?.label.match(/^写入 (.+)$/)?.[1] ?? null;
   const bgPrep = useBackgroundPrep(running && current === 4, flashingPart);
@@ -74,6 +83,7 @@ export function RunPage({ preparing, extraLabel, stage, step, percent, activity:
       stepNo={4}
       title={title}
       description="整个过程通常需要十几分钟，取决于电脑和数据线速度。"
+      headAction={<LogButton count={logs.length} attention={stalled} onClick={onShowLogs} />}
     >
       <div className="callout warn strong"><ShieldAlert size={17} /><span><b>请勿拔出数据线，也不要操作手机。</b>屏幕出现 Fastboot 或重启都是正常现象。</span></div>
       <section className="card">
@@ -122,7 +132,14 @@ export function RunPage({ preparing, extraLabel, stage, step, percent, activity:
               </div>
             )}
           </Reveal>
-          <Reveal open={bigTransfer && !slowWait && !sawSend} className="now-extra">
+          <Reveal open={stalled} className="now-extra">
+            <div className="callout info wait-help">
+              <ScrollText size={16} />
+              <span>已经 {formatDuration(quietFor)} 没有新的进展。手机写入大分区偶尔会慢一些，可以再等一会儿；如果一直没有变化，请打开日志看看停在哪一步，并把日志发给作者。<b>不要拔线。</b></span>
+              <button className="btn small" onClick={onShowLogs}>查看日志</button>
+            </div>
+          </Reveal>
+          <Reveal open={bigTransfer && !slowWait && !sawSend && !stalled} className="now-extra">
             <p className="now-hint">系统分区体积很大，会分成多块依次传输，每一块需要几十秒，期间百分比不会变化。只要上面的计时在走，就是在正常刷入。</p>
           </Reveal>
         </div>
@@ -132,7 +149,6 @@ export function RunPage({ preparing, extraLabel, stage, step, percent, activity:
           detail={stepDetail}
         />
       </section>
-      <LogTail logs={logs} onShowLogs={onShowLogs} />
     </PageFrame>
   );
 }
