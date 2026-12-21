@@ -15,6 +15,8 @@ use crate::sparse::{
 
 pub const MIN_LOGICAL_FLASH_BYTES: u64 = 1024 * 1024;
 pub const SMALL_LOGICAL_RECREATE_BYTES: u64 = 8 * 1024 * 1024;
+/// 转 sparse 前给原始镜像预留的余量，足够放下 sparse 文件头和约五千个分块头。
+pub const SPARSE_HEADROOM_BYTES: u64 = 64 * 1024;
 pub const LOGICAL_BLOCK_BYTES: u64 = 4096;
 
 pub fn logical_flash_size(out_size: u64, pad_to_bytes: Option<u64>) -> u64 {
@@ -611,7 +613,10 @@ fn raw_to_logical_sparse(
         return Ok(logical_flash_size(pad_to_bytes.unwrap_or(0), None));
     }
 
-    let target_size = logical_flash_size(out_size, pad_to_bytes);
+    // sparse 封装比原始镜像多出头信息（几百字节到几十 KB）：镜像里没有全零块时会超出逻辑分区，
+    // 以前要补零后再转一遍。自己生成的原始镜像先留出余量（扩展文件长度，不实际写入），一遍就够。
+    let headroom = if owned { SPARSE_HEADROOM_BYTES } else { 0 };
+    let target_size = logical_flash_size(out_size.max(pad_to_bytes.unwrap_or(0)) + headroom, pad_to_bytes);
     if target_size > out_size {
         take_ownership(&mut raw, &mut owned)?;
         let f = std::fs::OpenOptions::new().write(true).open(&raw)?;
