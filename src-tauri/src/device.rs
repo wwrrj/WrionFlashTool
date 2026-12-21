@@ -275,6 +275,8 @@ pub fn run_process_with(
                     let buf = if is_stderr { &mut stderr } else { &mut stdout };
                     let lines = buf.push(&chunk);
                     let partial = buf.partial();
+                    // 进度记录总是整行输出；还没收完的半行不能拿去解析
+                    let partial = if is_progress_fragment(&partial) { String::new() } else { partial };
                     for line in lines.iter().chain(std::iter::once(&partial)) {
                         if line.trim().is_empty() {
                             continue;
@@ -289,7 +291,7 @@ pub fn run_process_with(
                         }
                     }
                     if let Some(lg) = logger {
-                        for line in &lines {
+                        for line in lines.iter().filter(|l| !is_progress_record(l)) {
                             lg.write(line);
                         }
                     }
@@ -332,7 +334,7 @@ pub fn run_process_with(
     let code = exited.map_or(-1, |(code, _)| code);
     if let Some(lg) = logger {
         for rest in [stdout.partial(), stderr.partial()] {
-            if !rest.trim().is_empty() {
+            if !rest.trim().is_empty() && !is_progress_fragment(&rest) {
                 lg.write(&rest);
             }
         }
@@ -395,7 +397,7 @@ pub fn run_process_timeout(
 }
 
 fn make_result(code: i32, stdout: &[u8], stderr: &[u8]) -> ProcessResult {
-    let stdout = String::from_utf8_lossy(stdout).to_string();
+    let stdout = strip_progress_records(&String::from_utf8_lossy(stdout));
     let stderr = String::from_utf8_lossy(stderr).to_string();
 
     let mut text_parts = Vec::new();
@@ -415,6 +417,194 @@ fn make_result(code: i32, stdout: &[u8], stderr: &[u8]) -> ProcessResult {
     }
 }
 
+/// 改版 fastboot（tools/fastboot）在环境变量 FASTBOOT_PROGRESS=1 时，发送数据期间往 stdout
+/// 写逐字节进度：`FASTBOOT_PROGRESS <已发送字节> <本次总字节> <已用毫秒>`。
+/// 官方 fastboot 不认识这个变量，什么也不输出，App 退回按分块估算进度。
+pub const PROGRESS_ENV: &str = "FASTBOOT_PROGRESS";
+/// 改版 img2simg 的进度开关：`IMG2SIMG_PROGRESS <scan|write> <已处理字节> <总字节> <已用毫秒>`，
+/// scan 是扫描原始镜像，write 是写出 sparse 镜像（只计需要复制的数据）。
+pub const IMG2SIMG_PROGRESS_ENV: &str = "IMG2SIMG_PROGRESS";
+const PROGRESS_TAG: &str = "FASTBOOT_PROGRESS";
+const IMG2SIMG_TAG: &str = "IMG2SIMG_PROGRESS";
+/// 所有改版工具的进度记录前缀：这些行只用于界面进度，不进日志和错误信息。
+const PROGRESS_TAGS: [&str; 2] = [PROGRESS_TAG, IMG2SIMG_TAG];
+
+/// 一条逐字节进度记录（对应一次 download，即 sparse 的一块或一个普通镜像）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferRecord {
+    pub sent: u64,
+    pub total: u64,
+    pub elapsed_ms: u64,
+}
+
+/// 解析 `<已处理> <总量> <已用毫秒>` 三个数字；总量为 0 或数字不合理时返回空。
+fn parse_record_fields(rest: &str) -> Option<TransferRecord> {
+    let mut fields = rest.split_ascii_whitespace();
+    let mut next = || fields.next()?.parse::<u64>().ok();
+    let record = TransferRecord { sent: next()?, total: next()?, elapsed_ms: next()? };
+    (fields.next().is_none() && record.total > 0 && record.sent <= record.total).then_some(record)
+}
+
+pub fn parse_progress_record(line: &str) -> Option<TransferRecord> {
+    parse_record_fields(line.trim().strip_prefix(PROGRESS_TAG)?.strip_prefix(' ')?)
+}
+
+/// 解析改版 img2simg 的进度记录：扫描原始镜像（Scan）或写出 sparse 镜像（Pack）。
+pub fn parse_img2simg_record(line: &str) -> Option<(DetailKind, TransferRecord)> {
+    let (phase, rest) = line.trim().strip_prefix(IMG2SIMG_TAG)?.strip_prefix(' ')?.split_once(' ')?;
+    let kind = match phase {
+        "scan" => DetailKind::Scan,
+        "write" => DetailKind::Pack,
+        _ => return None,
+    };
+    Some((kind, parse_record_fields(rest)?))
+}
+
+pub fn is_progress_record(line: &str) -> bool {
+    let line = line.trim_start();
+    PROGRESS_TAGS.iter().any(|tag| line.starts_with(tag))
+}
+
+/// 进度记录，或者它还没收完整的开头（例如 "FASTBOOT_PRO"）。
+fn is_progress_fragment(text: &str) -> bool {
+    let text = text.trim_start();
+    !text.is_empty() && PROGRESS_TAGS.iter().any(|tag| text.starts_with(tag) || tag.starts_with(text))
+}
+
+/// 去掉输出里的进度记录，免得它们混进日志和错误信息。
+fn strip_progress_records(text: &str) -> String {
+    if !PROGRESS_TAGS.iter().any(|tag| text.contains(tag)) {
+        return text.to_string();
+    }
+    text.split_inclusive('\n').filter(|line| !is_progress_record(line)).collect()
+}
+
+/// 根据最近几秒的进度记录计算传输速度（字节/秒）。
+#[derive(Debug, Default)]
+pub struct SpeedMeter {
+    /// (已用毫秒, 已发送字节)
+    samples: std::collections::VecDeque<(u64, u64)>,
+    last: Option<f64>,
+}
+
+impl SpeedMeter {
+    /// 用最近这么长时间内的数据算速度：太短会跳动，太长反应慢。
+    const WINDOW_MS: u64 = 3000;
+    /// 样本跨度不足这么久时不更新速度（沿用上一个值）。
+    const MIN_SPAN_MS: u64 = 400;
+
+    pub fn update(&mut self, record: &TransferRecord) -> Option<f64> {
+        let restarted = self
+            .samples
+            .back()
+            .is_some_and(|&(t, sent)| record.elapsed_ms < t || record.sent < sent);
+        if record.sent == 0 || restarted {
+            // 新的一块：上一块之后手机还在写入，不能把那段时间算进速度
+            self.samples.clear();
+        }
+        self.samples.push_back((record.elapsed_ms, record.sent));
+        while self.samples.len() > 2 && record.elapsed_ms - self.samples[1].0 >= Self::WINDOW_MS {
+            self.samples.pop_front();
+        }
+        let &(t0, s0) = self.samples.front()?;
+        let span = record.elapsed_ms - t0;
+        if span >= Self::MIN_SPAN_MS && record.sent > s0 {
+            self.last = Some((record.sent - s0) as f64 * 1000.0 / span as f64);
+        }
+        self.last
+    }
+}
+
+/// 进度明细的种类：当前这一项工作正处在哪个阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetailKind {
+    /// sdat2img：把 new.dat 还原成原始镜像
+    Restore,
+    /// 按 transfer.list 把 new.dat 直接转换成 sparse 镜像
+    Convert,
+    /// img2simg：扫描原始镜像
+    Scan,
+    /// img2simg 或内置转换：写出 sparse 镜像
+    Pack,
+    /// 刷入前完整读一遍 sparse 镜像
+    Verify,
+    /// fastboot 发送数据（改版 fastboot 才有字节进度）
+    Send,
+    /// 手机写入刚收到的数据：没有字节进度，只能按之前的写入速度预计用时
+    Write,
+}
+
+/// 推送给前端的进度明细：大分区处理时界面展开第二行，显示字节数、速度和剩余时间。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DetailProgress {
+    pub kind: DetailKind,
+    /// 这一阶段已处理 / 总字节数
+    pub done: u64,
+    pub total: u64,
+    /// 当前速度（字节/秒）；刚开始还没测出来时为空
+    pub speed: Option<f64>,
+    /// 这一阶段预计还要多少秒
+    pub eta_secs: Option<f64>,
+    /// sparse 分块：(第几块, 共几块)；只有一块时为空
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunk: Option<(u32, u32)>,
+}
+
+impl DetailProgress {
+    pub fn from_record(kind: DetailKind, record: &TransferRecord, speed: Option<f64>) -> Self {
+        let eta_secs = speed.filter(|s| *s > 0.0).map(|s| (record.total - record.sent) as f64 / s);
+        Self { kind, done: record.sent, total: record.total, speed, eta_secs, chunk: None }
+    }
+}
+
+/// 预计约 `secs` 秒后整体进度到达 `percent`。手机写入期间 fastboot 没有任何输出，
+/// 界面据此让进度条继续平滑前进，而不是停住等写完再跳。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Expectation {
+    pub percent: Option<f64>,
+    pub secs: f64,
+}
+
+/// 给只报告“已处理 / 总量”的步骤（还原、压缩、校验）计时测速。
+pub struct ProgressMeter {
+    kind: DetailKind,
+    started: Instant,
+    meter: SpeedMeter,
+}
+
+impl ProgressMeter {
+    pub fn new(kind: DetailKind) -> Self {
+        Self { kind, started: Instant::now(), meter: SpeedMeter::default() }
+    }
+
+    pub fn sample(&mut self, done: u64, total: u64) -> DetailProgress {
+        let total = total.max(1);
+        let record = TransferRecord {
+            sent: done.min(total),
+            total,
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
+        };
+        let speed = self.meter.update(&record);
+        DetailProgress::from_record(self.kind, &record, speed)
+    }
+}
+
+/// 只用写入量不小于这么多的块来估计手机写入速度：小块的固定开销会把速度算低。
+const WRITE_STATS_MIN_BYTES: u64 = 8 * 1024 * 1024;
+/// 同一个动作的明细最快这么久推送一次（每一阶段完成的那一下总会推送）。
+const DETAIL_MIN_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 发送约占每一块耗时的 60%，手机写入约占 40%。
+const SEND_SHARE: f64 = 0.6;
+
+/// 正在发送第 `chunk` 块时，按已发送字节算出这条命令的完成比例。
+pub fn transfer_fraction(chunk: Option<(u32, u32)>, record: &TransferRecord) -> f64 {
+    let (index, total) = chunk.filter(|(i, n)| *n > 0 && *i >= 1 && i <= n).unwrap_or((1, 1));
+    let sent = record.sent as f64 / record.total as f64;
+    (f64::from(index - 1) + SEND_SHARE * sent) / f64::from(total)
+}
+
 /// 从 fastboot 的一行输出里解析出的当前动作。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FastbootActivity {
@@ -427,9 +617,8 @@ pub struct FastbootActivity {
 }
 
 /// 解析 fastboot 的输出行。`chunk` 记录当前 sparse 分块（第几块, 共几块），
-/// 用来给随后的 “Writing” 行计算进度。发送约占每一块耗时的 60%，手机写入约占 40%。
+/// 用来给随后的 “Writing” 行计算进度。
 pub fn parse_fastboot_activity(line: &str, chunk: &mut Option<(u32, u32)>) -> Option<FastbootActivity> {
-    const SEND_SHARE: f64 = 0.6;
     let done = line.contains("OKAY");
     let quoted = |prefix: &str| -> Option<String> {
         let rest = line.trim_start().strip_prefix(prefix)?.strip_prefix('\'')?;
@@ -472,6 +661,12 @@ pub fn parse_fastboot_activity(line: &str, chunk: &mut Option<(u32, u32)>) -> Op
     if let Some(name) = quoted("Erasing ") {
         return activity(format!("正在擦除 {}", name), None);
     }
+    if let Some(name) = quoted("Deleting ") {
+        return activity(format!("正在删除逻辑分区 {}", name), None);
+    }
+    if let Some(name) = quoted("Creating ") {
+        return activity(format!("正在创建逻辑分区 {}", name), None);
+    }
     if let Some(name) = quoted("Resizing ") {
         return activity(format!("正在调整 {} 的大小", name), None);
     }
@@ -489,6 +684,14 @@ pub struct ActivityEvent {
     pub percent: Option<f64>,
     /// 正在等待手机出现（重启、切换模式）
     pub waiting: bool,
+    /// 当前这一项工作（一个分区或一条命令）的编号；换到下一项时改变，界面据此收起进度明细
+    pub unit: u64,
+    /// 当前阶段的字节进度、速度和剩余时间
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<DetailProgress>,
+    /// 手机写入期间的预计完成时间
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expectation>,
 }
 
 /// 推送给前端的 `driver_missing` 事件：等待手机时发现它已连接但缺少 USB 驱动。
@@ -535,6 +738,29 @@ pub struct DeviceSession {
     scope: std::cell::Cell<Option<(f64, f64)>>,
     /// 最近一次上报的动作，避免重复推送同样的内容
     last_activity: std::cell::RefCell<String>,
+    last_text: std::cell::RefCell<String>,
+    last_emit: std::cell::Cell<Option<Instant>>,
+    /// 当前工作项编号，见 [`ActivityEvent::unit`]
+    unit: std::cell::Cell<u64>,
+    /// 本次刷机里手机写入大块数据的总用时（秒）和字节数，用来预计下一块要写多久
+    write_stats: std::cell::Cell<(f64, u64)>,
+    /// 最近一次推给界面的是“正在等待手机”。手机连上后必须再推一条普通动作，
+    /// 否则界面会一直以为还在等，计时到了就误报缺驱动。
+    waiting_shown: std::cell::Cell<bool>,
+    /// 加在当前范围上的额外进度（百分比）：动态分区在后台准备镜像时，准备好的部分随时计入整体进度
+    percent_bonus: std::cell::RefCell<Option<Box<dyn Fn() -> f64 + Send>>>,
+}
+
+/// [`DeviceSession::narrow_scope`] 返回的守卫：离开作用域时恢复原来的进度范围。
+pub struct ScopeGuard<'a> {
+    session: &'a DeviceSession,
+    previous: Option<(f64, f64)>,
+}
+
+impl Drop for ScopeGuard<'_> {
+    fn drop(&mut self) {
+        self.session.scope.set(self.previous);
+    }
 }
 
 impl DeviceSession {
@@ -547,6 +773,12 @@ impl DeviceSession {
             dry_run,
             scope: std::cell::Cell::new(None),
             last_activity: std::cell::RefCell::new(String::new()),
+            last_text: std::cell::RefCell::new(String::new()),
+            last_emit: std::cell::Cell::new(None),
+            unit: std::cell::Cell::new(0),
+            write_stats: std::cell::Cell::new((0.0, 0)),
+            waiting_shown: std::cell::Cell::new(false),
+            percent_bonus: std::cell::RefCell::new(None),
         }
     }
 
@@ -555,26 +787,96 @@ impl DeviceSession {
         self.scope.set(Some((base, span.max(0.0))));
     }
 
+    /// 结束当前范围，也意味着当前这一项工作结束了。
     pub fn clear_scope(&self) {
         self.scope.set(None);
+        self.begin_unit();
+    }
+
+    /// 开始新的一项工作（一个分区、一条命令）。界面换到下一项时会收起上一项的进度明细。
+    pub fn begin_unit(&self) {
+        self.unit.set(self.unit.get() + 1);
+    }
+
+    /// 把当前范围的 `[from, to]` 部分设为新的当前范围（例如一个分区里的“还原”只占前 70%），
+    /// 返回的守卫离开作用域时恢复。没有设置范围时什么也不做。
+    pub fn narrow_scope(&self, from: f64, to: f64) -> ScopeGuard<'_> {
+        let previous = self.scope.get();
+        if let Some((base, span)) = previous {
+            self.scope.set(Some((base + span * from, span * (to - from).max(0.0))));
+        }
+        ScopeGuard { session: self, previous }
+    }
+
+    /// 当前范围内完成比例 `fraction` 对应的整体百分比。
+    fn percent_of(&self, fraction: f64) -> Option<f64> {
+        let bonus = self.percent_bonus.borrow().as_ref().map_or(0.0, |f| f());
+        self.scope.get().map(|(base, span)| (base + span * fraction.clamp(0.0, 1.0) + bonus).clamp(0.0, 100.0))
+    }
+
+    /// 设置（或取消）加在当前范围上的额外进度，见 `percent_bonus` 字段。
+    pub fn set_percent_bonus(&self, bonus: Option<Box<dyn Fn() -> f64 + Send>>) {
+        self.percent_bonus.replace(bonus);
     }
 
     /// 上报当前动作。`fraction` 是当前范围（见 set_scope）内的完成比例。
     pub fn activity(&self, text: &str, fraction: Option<f64>) {
-        let percent = self
-            .scope
-            .get()
-            .zip(fraction)
-            .map(|((base, span), f)| (base + span * f.clamp(0.0, 1.0)).clamp(0.0, 100.0));
-        self.emit_activity(text, percent, false);
+        self.activity_detail(text, fraction, None);
+    }
+
+    /// 上报当前动作及其进度明细（字节数、速度、剩余时间）。
+    pub fn activity_detail(&self, text: &str, fraction: Option<f64>, detail: Option<DetailProgress>) {
+        let percent = fraction.and_then(|f| self.percent_of(f));
+        self.emit(text, percent, false, detail, None);
     }
 
     fn emit_activity(&self, text: &str, percent: Option<f64>, waiting: bool) {
-        let key = format!("{}|{:?}", text, percent.map(|p| (p * 10.0).round()));
-        if self.last_activity.replace(key.clone()) == key {
+        self.emit(text, percent, waiting, None, None);
+    }
+
+    fn emit(
+        &self,
+        text: &str,
+        percent: Option<f64>,
+        waiting: bool,
+        detail: Option<DetailProgress>,
+        expect: Option<Expectation>,
+    ) {
+        let unit = self.unit.get();
+        let key = format!(
+            "{}|{}|{:?}|{:?}|{}",
+            unit,
+            text,
+            percent.map(|p| (p * 10.0).round()),
+            detail.as_ref().map(|d| (d.kind, d.done)),
+            expect.is_some()
+        );
+        if *self.last_activity.borrow() == key {
             return;
         }
-        self.logger.emit("flash_activity", ActivityEvent { text: text.to_string(), percent, waiting });
+        let same_text = *self.last_text.borrow() == text;
+        let unfinished = detail.as_ref().is_some_and(|d| d.done < d.total);
+        if same_text && unfinished && self.last_emit.get().is_some_and(|at| at.elapsed() < DETAIL_MIN_INTERVAL) {
+            return;
+        }
+        self.last_activity.replace(key);
+        self.last_text.replace(text.to_string());
+        self.last_emit.set(Some(Instant::now()));
+        self.waiting_shown.set(waiting);
+        self.logger.emit("flash_activity", ActivityEvent { text: text.to_string(), percent, waiting, unit, detail, expect });
+    }
+
+    /// 按本次刷机里之前大块数据的写入速度，预计手机写入 `bytes` 字节要多少秒。
+    fn expected_write_secs(&self, bytes: u64) -> Option<f64> {
+        let (secs, total) = self.write_stats.get();
+        (total >= WRITE_STATS_MIN_BYTES && secs > 0.0).then(|| secs / total as f64 * bytes as f64)
+    }
+
+    fn record_write(&self, bytes: u64, secs: f64) {
+        if bytes >= WRITE_STATS_MIN_BYTES {
+            let (s, b) = self.write_stats.get();
+            self.write_stats.set((s + secs, b + bytes));
+        }
     }
 
     fn with_serial<'a>(&'a self, args: &'a [&'a str]) -> Vec<&'a str> {
@@ -597,6 +899,10 @@ impl DeviceSession {
     }
 
     pub fn run_fastboot_with(&self, args: &[&str], run: FastbootRun) -> Result<ProcessResult> {
+        if self.scope.get().is_none() {
+            // 没有设置进度范围的流程（工具页）里，每条命令算一项工作
+            self.begin_unit();
+        }
         let verb = args.first().copied().unwrap_or("");
         let query = matches!(verb, "devices" | "getvar");
         if self.dry_run && !query {
@@ -632,26 +938,84 @@ impl DeviceSession {
             lg.write(&format!("  ├─ {}", lbl));
         }
 
-        let chunk = std::cell::Cell::new(None);
+        let chunk = std::cell::Cell::new(None::<(u32, u32)>);
+        // 最近一条“正在发送 …”说明，逐字节进度沿用它，界面上的文字保持不变
+        let sending_text = std::cell::RefCell::new(String::new());
+        let meter = std::cell::RefCell::new(SpeedMeter::default());
+        // 刚发送完的那一块有多少字节，以及手机从什么时候开始写入它
+        let last_sent = std::cell::Cell::new(0u64);
+        let writing_since = std::cell::Cell::new(None::<Instant>);
+        let shown_chunk = || chunk.get().filter(|&(_, n)| n > 1);
         let report = |line: &str| {
-            let mut current = chunk.get();
-            if let Some(found) = parse_fastboot_activity(line, &mut current) {
-                chunk.set(current);
-                if found.waiting {
-                    self.emit_activity(&found.text, None, true);
-                } else {
-                    self.activity(&found.text, found.fraction);
+            if let Some(record) = parse_progress_record(line) {
+                let speed = meter.borrow_mut().update(&record);
+                last_sent.set(record.total);
+                let text = sending_text.borrow().clone();
+                if !text.is_empty() {
+                    let mut detail = DetailProgress::from_record(DetailKind::Send, &record, speed);
+                    detail.chunk = shown_chunk();
+                    self.activity_detail(&text, Some(transfer_fraction(chunk.get(), &record)), Some(detail));
                 }
+                return;
             }
+            let mut current = chunk.get();
+            let Some(found) = parse_fastboot_activity(line, &mut current) else { return };
+            chunk.set(current);
+            if found.waiting {
+                self.emit_activity(&found.text, None, true);
+                return;
+            }
+            if found.text.starts_with("正在发送") {
+                sending_text.replace(found.text.clone());
+            }
+            let bytes = last_sent.get();
+            if found.text.starts_with("手机正在写入") && bytes > 0 {
+                // 手机写入：没有字节进度。按之前的写入速度给出预计用时，界面据此平滑推进
+                let percent = found.fraction.and_then(|f| self.percent_of(f));
+                let mut detail = DetailProgress {
+                    kind: DetailKind::Write,
+                    done: 0,
+                    total: bytes,
+                    speed: None,
+                    eta_secs: None,
+                    chunk: shown_chunk(),
+                };
+                if line.contains("OKAY") {
+                    if let Some(since) = writing_since.take() {
+                        let secs = since.elapsed().as_secs_f64();
+                        self.record_write(bytes, secs);
+                        detail.speed = (secs > 0.0).then(|| bytes as f64 / secs);
+                    }
+                    detail.done = bytes;
+                    last_sent.set(0);
+                    self.emit(&found.text, percent, false, Some(detail), None);
+                } else {
+                    if writing_since.get().is_none() {
+                        writing_since.set(Some(Instant::now()));
+                    }
+                    let (index, count) = chunk.get().filter(|(i, n)| *n > 0 && *i >= 1 && i <= n).unwrap_or((1, 1));
+                    let expected = self.expected_write_secs(bytes);
+                    detail.eta_secs = expected;
+                    let expect = expected.map(|secs| Expectation {
+                        percent: self.percent_of(f64::from(index) / f64::from(count)),
+                        secs,
+                    });
+                    self.emit(&found.text, percent, false, Some(detail), expect);
+                }
+                return;
+            }
+            self.activity(&found.text, found.fraction);
         };
 
+        let mut envs = run.envs;
+        envs.push((PROGRESS_ENV.to_string(), "1".into()));
         let full_args = self.with_serial(args);
         let res = run_process_with(
             run.program.unwrap_or(&self.fastboot),
             &full_args,
             logger,
             RunOptions {
-                envs: run.envs,
+                envs,
                 timeout: run.timeout.or(query.then_some(QUERY_TIMEOUT)),
                 device_wait: Some(run.device_wait.unwrap_or(DEVICE_WAIT)),
                 on_output: if run.quiet { None } else { Some(&report) },

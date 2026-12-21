@@ -981,3 +981,81 @@ fn test_embedded_macos_root_tools_are_runnable() {
     assert!(out.status.success());
     assert!(!out.stdout.is_empty());
 }
+
+#[test]
+fn test_fastboot_progress_records() {
+    use wrion_flash_tool_lib::device::{
+        is_progress_record, parse_progress_record, transfer_fraction, SpeedMeter, TransferRecord,
+    };
+
+    let record = parse_progress_record("FASTBOOT_PROGRESS 1048576 268435456 250").unwrap();
+    assert_eq!(record, TransferRecord { sent: 1048576, total: 268435456, elapsed_ms: 250 });
+    assert!(is_progress_record("FASTBOOT_PROGRESS 0 10 0"));
+    // 残缺或不合理的记录不解析
+    assert!(parse_progress_record("FASTBOOT_PROGRESS 1048576 2684").is_none());
+    assert!(parse_progress_record("FASTBOOT_PROGRESS 20 10 5").is_none());
+    assert!(parse_progress_record("FASTBOOT_PROGRESS 0 0 5").is_none());
+    assert!(parse_progress_record("FASTBOOT_PROGRESSX 1 2 3").is_none());
+    assert!(parse_progress_record("Sending 'boot' (100 KB)").is_none());
+
+    // 第 3/12 块发送一半：前两块完成，加上本块发送份额（60%）的一半
+    let half = TransferRecord { sent: 50, total: 100, elapsed_ms: 1000 };
+    assert!((transfer_fraction(Some((3, 12)), &half) - (2.0 + 0.3) / 12.0).abs() < 1e-9);
+    assert!((transfer_fraction(None, &half) - 0.3).abs() < 1e-9);
+
+    // 速度：40 MB/s 匀速发送
+    let mut meter = SpeedMeter::default();
+    let mb = 1_000_000u64;
+    assert_eq!(meter.update(&TransferRecord { sent: 0, total: 400 * mb, elapsed_ms: 0 }), None);
+    assert_eq!(meter.update(&TransferRecord { sent: 8 * mb, total: 400 * mb, elapsed_ms: 200 }), None);
+    let speed = meter.update(&TransferRecord { sent: 40 * mb, total: 400 * mb, elapsed_ms: 1000 }).unwrap();
+    assert!((speed - 40.0 * mb as f64).abs() < 1.0);
+    // 新的一块从 0 开始：清空样本，但先沿用上一块的速度
+    assert_eq!(meter.update(&TransferRecord { sent: 0, total: 400 * mb, elapsed_ms: 0 }), Some(speed));
+    let slower = meter.update(&TransferRecord { sent: 10 * mb, total: 400 * mb, elapsed_ms: 1000 }).unwrap();
+    assert!((slower - 10.0 * mb as f64).abs() < 1.0);
+}
+
+#[test]
+fn test_img2simg_progress_records() {
+    use wrion_flash_tool_lib::device::{
+        is_progress_record, parse_img2simg_record, parse_progress_record, DetailKind, DetailProgress, ProgressMeter,
+        TransferRecord,
+    };
+
+    let (kind, record) = parse_img2simg_record("IMG2SIMG_PROGRESS scan 4194304 5368709120 120").unwrap();
+    assert_eq!(kind, DetailKind::Scan);
+    assert_eq!(record, TransferRecord { sent: 4194304, total: 5368709120, elapsed_ms: 120 });
+    let (kind, record) = parse_img2simg_record("IMG2SIMG_PROGRESS write 1677737984 1677737984 4100\r").unwrap();
+    assert_eq!(kind, DetailKind::Pack);
+    assert_eq!(record.sent, record.total);
+    // 未知阶段、数字不全、超过总量的记录不解析；两种工具的记录互不混淆
+    assert!(parse_img2simg_record("IMG2SIMG_PROGRESS read 1 2 3").is_none());
+    assert!(parse_img2simg_record("IMG2SIMG_PROGRESS scan 1 2").is_none());
+    assert!(parse_img2simg_record("IMG2SIMG_PROGRESS scan 3 2 1").is_none());
+    assert!(parse_img2simg_record("FASTBOOT_PROGRESS 1 2 3").is_none());
+    assert!(parse_progress_record("IMG2SIMG_PROGRESS scan 1 2 3").is_none());
+    // 两种记录都不进日志
+    assert!(is_progress_record("IMG2SIMG_PROGRESS write 0 10 0"));
+    assert!(is_progress_record("FASTBOOT_PROGRESS 0 10 0"));
+    assert!(!is_progress_record("img2simg: done"));
+
+    // 剩余时间按当前速度推算
+    let detail = DetailProgress::from_record(
+        DetailKind::Send,
+        &TransferRecord { sent: 30, total: 100, elapsed_ms: 1000 },
+        Some(10.0),
+    );
+    assert_eq!(detail.eta_secs, Some(7.0));
+    assert!(DetailProgress::from_record(DetailKind::Send, &TransferRecord { sent: 1, total: 2, elapsed_ms: 0 }, None)
+        .eta_secs
+        .is_none());
+
+    // 只报告“已处理 / 总量”的步骤：超过总量时截断，总量为 0 时不除零
+    let mut meter = ProgressMeter::new(DetailKind::Verify);
+    let sample = meter.sample(150, 100);
+    assert_eq!((sample.kind, sample.done, sample.total), (DetailKind::Verify, 100, 100));
+    let empty = meter.sample(0, 0);
+    assert_eq!((empty.done, empty.total), (0, 1));
+}
+

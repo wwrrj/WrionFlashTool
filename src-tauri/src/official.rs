@@ -425,6 +425,7 @@ impl Runner<'_> {
         let own = self.weights.get(self.index - 1).copied().unwrap_or(0);
         let base = 1.0 + 98.0 * before as f64 / total as f64;
         let span = 98.0 * own as f64 / total as f64;
+        self.session.begin_unit();
         self.session.set_scope(base, span);
         if let Some(h) = self.app {
             let _ = h.emit("flash_step", serde_json::json!({ "index": self.index, "total": self.total, "label": label, "percent": base }));
