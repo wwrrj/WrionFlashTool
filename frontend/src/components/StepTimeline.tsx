@@ -1,4 +1,5 @@
 import { Check, Loader2, ScrollText } from 'lucide-react';
+import { SwapText } from './Motion';
 
 interface StepTimelineProps {
   steps: { name: string; hint?: string }[];
@@ -8,7 +9,10 @@ interface StepTimelineProps {
   detail?: string | null;
 }
 
-/** 竖向步骤时间线：已完成打勾、当前步骤转圈。刷入和扩容共用。 */
+/**
+ * 竖向步骤时间线：已完成打勾、当前步骤转圈。刷入和扩容共用。
+ * 完成一步时对勾弹出、连接线向下填满，下一步随后亮起；当前步骤的说明换内容时淡入淡出。
+ */
 export function StepTimeline({ steps, current, detail }: StepTimelineProps) {
   return (
     <ol className="timeline">
@@ -17,9 +21,9 @@ export function StepTimeline({ steps, current, detail }: StepTimelineProps) {
         const active = i === current;
         return (
           <li key={s.name} className={`${complete ? 'done' : ''} ${active ? 'active' : ''}`}>
-            <span className="tl-dot">{complete ? <Check size={12} strokeWidth={3} /> : active ? <Loader2 size={12} className="spin" /> : i + 1}</span>
+            <span className="tl-dot">{complete ? <Check size={12} strokeWidth={3} className="tl-check" /> : active ? <Loader2 size={12} className="spin tl-spin" /> : i + 1}</span>
             <span className="tl-name">{s.name}</span>
-            <small>{active ? detail || s.hint || '进行中' : complete ? '已完成' : ''}</small>
+            <small>{active ? <SwapText text={detail || s.hint || '进行中'} /> : complete ? '已完成' : ''}</small>
           </li>
         );
       })}

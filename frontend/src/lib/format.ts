@@ -15,6 +15,20 @@ export const formatDuration = (ms: number) => {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 };
 
+/** 字节数显示为 MB / GB，例如 312 MB、1.25 GB。 */
+export const formatBytes = (bytes: number) =>
+  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${Math.round(bytes / 1e6)} MB`;
+
+/** 剩余时间：一分钟以内显示“12 秒”，更长显示 m:ss。向上取整，快结束时显示“1 秒”而不是“0 秒”。 */
+export const formatEta = (secs: number) => {
+  const total = Math.max(1, Math.ceil(secs));
+  return total < 60 ? `${total} 秒` : formatDuration(total * 1000);
+};
+
+/** 传输速度，例如 38.5 MB/s。 */
+export const formatSpeed = (bytesPerSec: number) =>
+  bytesPerSec >= 1e6 ? `${(bytesPerSec / 1e6).toFixed(1)} MB/s` : `${Math.round(bytesPerSec / 1e3)} KB/s`;
+
 export const baseName = (path: string) => path.split(/[/\\]/).pop() || path;
 
 export const MODE_LABELS: Record<string, string> = {

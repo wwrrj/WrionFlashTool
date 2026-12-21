@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri, onPreview } from '../lib/api';
 import type { DriverMissingEvent, FlashActivityEvent, FlashStageEvent, FlashStepEvent, PartitionProgressEvent } from '../types';
 
 /** 订阅后端推送的事件：Tauri 里用 listen，浏览器预览里用 api 派发的同名窗口事件。 */
-function subscribe<T>(name: string, handler: (payload: T) => void) {
+export function subscribe<T>(name: string, handler: (payload: T) => void) {
   if (!isTauri()) return onPreview<T>(name, handler);
   const sub = listen<T>(name, (e) => handler(e.payload));
   return () => { void sub.then((off) => off()).catch(() => undefined); };
@@ -25,6 +25,29 @@ export function useFlashActivity() {
     });
   }), []);
   return { activity, reset };
+}
+
+/**
+ * 限制界面刷新频率：值变化很快时（小分区几十毫秒就刷完一个），最多每 `ms` 毫秒
+ * 显示一次新值，最后一次变化总会显示出来。避免文字频繁跳动、看起来像闪屏。
+ */
+export function useSteady<T>(value: T, ms: number): T {
+  const [shown, setShown] = useState(value);
+  const lastAt = useRef(0);
+  useEffect(() => {
+    const wait = lastAt.current + ms - Date.now();
+    if (wait <= 0) {
+      lastAt.current = Date.now();
+      setShown(value);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastAt.current = Date.now();
+      setShown(value);
+    }, wait);
+    return () => window.clearTimeout(timer);
+  }, [value, ms]);
+  return shown;
 }
 
 /** 每秒更新一次的当前时间，用于显示已用时；active 为 false 时停止。 */

@@ -135,6 +135,43 @@ export interface FlashActivityEvent {
   percent?: number | null;
   /** 正在等待手机出现（重启、切换模式） */
   waiting: boolean;
+  /** 当前这一项工作（一个分区或一条命令）的编号；换到下一项时改变，界面据此收起进度明细 */
+  unit?: number;
+  /** 当前阶段的字节进度、速度和剩余时间（大分区的还原、压缩、校验、发送、写入） */
+  detail?: DetailProgress | null;
+  /** 手机写入期间：预计约 secs 秒后整体进度到达 percent，进度条据此继续平滑前进 */
+  expect?: Expectation | null;
+}
+
+/** 进度明细的种类：还原 DAT、扫描原始镜像、写出 sparse、校验、发送、手机写入。 */
+export type DetailKind = 'convert' | 'restore' | 'scan' | 'pack' | 'verify' | 'send' | 'write';
+
+/** 后台正在提前准备的动态分区镜像（`flash_prepare` 事件）。 */
+export interface FlashPrepareEvent {
+  name: string;
+  /** 这个分区的准备进度（0–100） */
+  percent: number;
+  done: boolean;
+  /** 主流程正在等它：进度已显示在当前动作里 */
+  waited: boolean;
+}
+
+export interface DetailProgress {
+  kind: DetailKind;
+  /** 这一阶段已处理 / 总字节数；手机写入时写完才等于总数 */
+  done: number;
+  total: number;
+  /** 字节/秒；刚开始还没测出来时为空 */
+  speed?: number | null;
+  /** 这一阶段预计还要多少秒（手机写入时是按之前的写入速度预计的用时） */
+  eta_secs?: number | null;
+  /** sparse 分块：[第几块, 共几块]；只有一块时为空 */
+  chunk?: [number, number] | null;
+}
+
+export interface Expectation {
+  percent?: number | null;
+  secs: number;
 }
 
 /** 等待手机切换模式时发现它已连接但缺少 USB 驱动；驱动生效后后端会再推送 null。 */

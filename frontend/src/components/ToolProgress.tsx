@@ -1,8 +1,10 @@
 import { ShieldAlert } from 'lucide-react';
+import { DetailReveal } from './ActivityDetail';
 import { PageFrame } from './PageFrame';
 import { ProgressBar } from './ProgressBar';
 import { LogTail, StepTimeline } from './StepTimeline';
-import { useFlashActivity } from '../hooks/useFlashEvents';
+import { useDetailRow } from '../hooks/useDetailRow';
+import { useFlashActivity, useSteady } from '../hooks/useFlashEvents';
 import type { ExpandProgressEvent } from '../types';
 
 interface ToolProgressProps {
@@ -21,12 +23,18 @@ export function ToolProgress({ title, description, progress, logs, onShowLogs }:
   const label = steps.length && current >= 0 && current < steps.length ? steps[current] : '正在连接手机…';
   // 步骤自己没有补充说明时，显示 fastboot 的实时动作（正在发送哪个分区、等待手机多久了）
   const { activity } = useFlashActivity();
+  const steadyText = useSteady(activity?.text, 400);
+  // 刷入较大的镜像时，和刷机页一样在进度条下方展开发送速度、剩余时间
+  const detailRow = useDetailRow(current >= 0 && current < steps.length);
   return (
     <PageFrame title={title} description={description}>
       <div className="callout warn strong"><ShieldAlert size={17} /><span><b>请勿拔出数据线，也不要操作手机。</b>手机进入 Fastboot、Recovery 或重启都是正常现象。</span></div>
       <section className="card">
-        <ProgressBar percent={Math.max(percent, 3)} busy label={label} detail={`${Math.min(Math.max(current, 0) + 1, steps.length || 1)} / ${steps.length || '—'}`} />
-        {steps.length > 0 && <StepTimeline steps={steps.map((name) => ({ name }))} current={current} detail={progress?.detail ?? activity?.text} />}
+        <div className="now">
+          <ProgressBar percent={Math.max(percent, 3)} busy swapLabel label={label} detail={`${Math.min(Math.max(current, 0) + 1, steps.length || 1)} / ${steps.length || '—'}`} />
+          <DetailReveal row={detailRow} className="tool-detail" />
+        </div>
+        {steps.length > 0 && <StepTimeline steps={steps.map((name) => ({ name }))} current={current} detail={progress?.detail ?? steadyText} />}
       </section>
       <LogTail logs={logs} onShowLogs={onShowLogs} />
     </PageFrame>

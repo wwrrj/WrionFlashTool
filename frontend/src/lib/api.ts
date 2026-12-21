@@ -3,8 +3,9 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { FLASH_STAGES } from '../wizard';
 import { isMac } from './platform';
 import type {
-  BackupInfo, BoardIdFix, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
-  FlashStageEvent, PackageInfo, PartitionProgressEvent, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
+  FlashPrepareEvent,
+  BackupInfo, BoardIdFix, DetailKind, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
+  FlashStageEvent, PackageInfo, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
 } from '../types';
 
 export const isTauri = () =>
@@ -80,8 +81,10 @@ const previewWipe = (wanted: boolean): WipeOutcome => {
 /** 浏览器预览：模拟“缺驱动”时，等用户点了安装驱动再继续。 */
 let previewDriverInstalled: (() => void) | null = null;
 
-/** 浏览器预览：模拟刷入的阶段、实时动作、整体进度和日志。 */
+/** 浏览器预览：模拟刷入的阶段、实时动作、整体进度和日志。地址栏 ?simspeed=2 可加快模拟。 */
 async function simulateFlash(preserveData: boolean, reboot: boolean) {
+  const speedUp = Number(previewQuery('simspeed')) || 1;
+  const pause = (ms: number) => wait(ms / speedUp);
   const titles = FLASH_STAGES.map((s) => s.name);
   const stageStart = [0, 2, 9, 13, 93, 98];
   const stage = (n: number) => {
@@ -89,29 +92,122 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
     emitPreview('log_line', `--- 阶段 ${n}/${titles.length}：${titles[n - 1]}`);
   };
   const log = (line: string) => emitPreview('log_line', line);
-  const activity = (text: string, percent?: number, waiting = false) =>
-    emitPreview<FlashActivityEvent>('flash_activity', { text, percent, waiting });
+  let unit = 0;
+  const activity = (text: string, percent?: number, extra: Partial<FlashActivityEvent> = {}) =>
+    emitPreview<FlashActivityEvent>('flash_activity', { text, percent, waiting: false, unit, ...extra });
+  /** 一段有字节进度的工作：按 rate（字节/秒）推进，每 150 毫秒上报一次。 */
+  const phase = async (text: string, kind: DetailKind, total: number, rate: number, from: number, to: number, chunk?: [number, number]) => {
+    const ms = (total / rate) * 1000 / speedUp;
+    const t0 = performance.now();
+    for (;;) {
+      const elapsed = performance.now() - t0;
+      const f = Math.min(1, elapsed / ms);
+      const done = Math.round(total * f);
+      const speed = elapsed > 400 ? (done / elapsed) * 1000 * speedUp / speedUp : null;
+      activity(text, from + (to - from) * f, { detail: { kind, done, total, speed: speed ? rate : null, eta_secs: speed ? (total - done) / rate : null, chunk } });
+      if (f >= 1) break;
+      await wait(150);
+    }
+  };
+  /** 刷入一个镜像：小镜像一闪而过，大镜像分块发送、手机逐块写入。 */
+  let writeRate = 0;
+  const flashImage = async (target: string, bytes: number, from: number, to: number) => {
+    const chunkBytes = 268435456;
+    const chunks = Math.max(1, Math.ceil(bytes / chunkBytes));
+    for (let c = 1; c <= chunks; c++) {
+      const size = Math.min(chunkBytes, bytes - chunkBytes * (c - 1));
+      const chunk: [number, number] | undefined = chunks > 1 ? [c, chunks] : undefined;
+      const span = (to - from) / chunks;
+      const base = from + span * (c - 1);
+      const label = chunks > 1 ? `正在发送 ${target}（第 ${c}/${chunks} 块，${Math.round(size / 1048576)} MB）` : `正在发送 ${target}（${Math.max(1, Math.round(size / 1048576))} MB）`;
+      activity(label, base);
+      await phase(label, 'send', size, 40e6, base, base + span * 0.6, chunk);
+      log(`Sending '${target}' ${chunks > 1 ? `${c}/${chunks} ` : ''}(${Math.round(size / 1024)} KB) OKAY`);
+      const writing = `手机正在写入 ${target}${chunks > 1 ? `（第 ${c}/${chunks} 块）` : ''}`;
+      const writeSecs = size / 110e6;
+      const expected = writeRate && size >= 8388608 ? size / writeRate : null;
+      activity(writing, base + span * 0.6, {
+        detail: { kind: 'write', done: 0, total: size, eta_secs: expected, chunk },
+        expect: expected ? { percent: base + span, secs: expected / speedUp } : null,
+      });
+      await pause(writeSecs * 1000);
+      if (size >= 8388608) writeRate = 110e6;
+      activity(writing, base + span, { detail: { kind: 'write', done: size, total: size, speed: 110e6, chunk } });
+      log(`Writing '${target}' OKAY`);
+    }
+  };
+
   stage(1);
   log('[检查] shennong · 防回滚 1 / 刷机包 1');
-  await wait(700);
+  await pause(700);
+  // 固件和启动链：一串小分区，几十毫秒一个
   stage(2);
-  for (const part of ['xbl', 'xbl_config', 'abl', 'tz', 'hyp', 'modem']) {
+  const firmware = ['xbl', 'xbl_config', 'abl', 'tz', 'hyp', 'devcfg', 'aop', 'modem', 'bluetooth', 'dsp'];
+  for (const [i, part] of firmware.entries()) {
+    unit++;
+    emitPreview<FlashStepEvent>('flash_step', { index: i + 1, total: firmware.length, label: `刷入 ${part}`, percent: 2 + 7 * (i / firmware.length) });
     log(`fastboot flash ${part}_ab images/${part}.img`);
-    await wait(160);
-    log(`Writing '${part}_ab' OKAY`);
+    await flashImage(`${part}_ab`, part === 'modem' ? 180e6 : 3e6, 2 + 7 * (i / firmware.length), 2 + 7 * ((i + 1) / firmware.length));
+    await pause(60);
   }
   stage(3);
-  for (const part of ['boot', 'init_boot', 'vendor_boot', 'dtbo', 'vbmeta', 'vbmeta_system']) {
-    log(`fastboot flash ${part}_ab images/${part}.img`);
-    await wait(140);
+  const bootChain: [string, number][] = [['boot', 100e6], ['init_boot', 8e6], ['vendor_boot', 96e6], ['dtbo', 24e6], ['vbmeta', 8192], ['vbmeta_system', 4096]];
+  for (const [i, [part, bytes]] of bootChain.entries()) {
+    unit++;
+    emitPreview<FlashStepEvent>('flash_step', { index: i + 1, total: bootChain.length, label: `刷入 ${part}`, percent: 9 + 4 * (i / bootChain.length) });
+    await flashImage(`${part}_ab`, bytes, 9 + 4 * (i / bootChain.length), 9 + 4 * ((i + 1) / bootChain.length));
+    await pause(60);
   }
   stage(4);
+  unit++;
+  // 动态分区：后台依次准备镜像（直接转换 → 校验），准备好一个交出一个；主流程进 fastbootd、刷写上一个分区时，下一个已经在准备
+  const parts: [string, number][] = [['system', 1.4e9], ['system_ext', 0.5e9], ['odm', 6e6], ['mi_ext', 2e6], ['product', 0.9e9], ['vendor', 0.7e9]];
+  const totalSize = parts.reduce((a, [, b]) => a + b, 0);
+  let prepWeight = 0;
+  let flashWeight = 0;
+  const overall = () => 13 + 80 * ((0.45 * prepWeight + 0.55 * flashWeight) / totalSize);
+  let waitedFor: string | null = null;
+  const handoff = parts.map(() => { let resolve!: (v: number) => void; const promise = new Promise<number>((r) => { resolve = r; }); return { promise, resolve }; });
+  const taken = parts.map(() => { let resolve!: () => void; const promise = new Promise<void>((r) => { resolve = r; }); return { promise, resolve }; });
+  void (async () => {
+    for (const [i, [name, bytes]] of parts.entries()) {
+      if (i > 0) await taken[i - 1].promise;
+      const sparse = Math.round(bytes * 0.62);
+      const steps: [string, DetailKind, number, number, number, number][] = [
+        [`正在转换 ${name} 镜像…`, 'convert', bytes, 650e6, 0, 0.92],
+        [`正在校验 ${name} 镜像…`, 'verify', sparse, 2.5e9, 0.92, 1],
+      ];
+      log(`  ├─ 后台准备 [${i + 1}/${parts.length}] ${name} 镜像`);
+      for (const [text, kind, total, rate, from, to] of steps) {
+        const ms = (total / rate) * 1000 / speedUp;
+        const t0 = performance.now();
+        for (;;) {
+          const elapsed = performance.now() - t0;
+          const f = Math.min(1, elapsed / ms);
+          const frac = from + (to - from) * f;
+          const done = Math.round(total * f);
+          const waited = waitedFor === name;
+          emitPreview<FlashPrepareEvent>('flash_prepare', { name, percent: frac * 100, done: false, waited });
+          prepWeight = parts.slice(0, i).reduce((a, [, b]) => a + b, 0) + bytes * frac;
+          if (waited) {
+            activity(text, overall(), { detail: { kind, done, total, speed: elapsed > 400 ? rate : null, eta_secs: elapsed > 400 ? (total - done) / rate : null } });
+          }
+          if (f >= 1) break;
+          await wait(150);
+        }
+      }
+      log(`  │  ${name} 已转换并校验通过`);
+      emitPreview<FlashPrepareEvent>('flash_prepare', { name, percent: 100, done: true, waited: false });
+      handoff[i].resolve(sparse);
+    }
+  })();
   // 进入 fastbootd；?driver=prompt 模拟电脑缺少 fastbootd 驱动
   const promptDriver = previewQuery('driver') === 'prompt' && !isMac;
-  for (let waited = 1; waited <= (promptDriver ? 9 : 3); waited++) {
-    activity(`等待手机进入 Fastbootd… 已等待 ${waited} 秒`, undefined, true);
-    await wait(promptDriver ? 250 : 400);
+  for (let waited = 1; waited <= (promptDriver ? 9 : 5); waited++) {
+    activity(`等待手机进入 Fastbootd… 已等待 ${waited} 秒`, undefined, { waiting: true });
+    await pause(promptDriver ? 250 : 600);
   }
+  activity('手机已进入 Fastbootd');
   if (promptDriver) {
     log('[驱动] 手机已进入 Fastbootd，但电脑缺少 USB 驱动（Android）。');
     emitPreview<DriverMissingEvent | null>('driver_missing', { mode: 'fastbootd', devices: ['Android'] });
@@ -120,40 +216,33 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
     emitPreview<DriverMissingEvent | null>('driver_missing', null);
     log('USB 驱动已生效，手机已识别，继续刷入');
   }
-  const parts = ['system', 'system_ext', 'product', 'vendor', 'odm', 'mi_ext'];
-  const sizes = [5, 1, 3, 2, 1, 0.2];
-  const totalSize = sizes.reduce((a, b) => a + b, 0);
-  let before = 0;
-  for (const [i, name] of parts.entries()) {
-    const start = 17 + 76 * (before / totalSize);
-    const width = 76 * (sizes[i] / totalSize);
+  activity('正在清理 super 中的旧逻辑分区…');
+  log('  │  super 中现有逻辑分区 0 个，需要删除 0 个');
+  await pause(300);
+  for (const [i, [name, bytes]] of parts.entries()) {
+    unit++;
+    const start = overall();
     emitPreview<FlashStepEvent>('flash_step', { index: i + 1, total: parts.length, label: `写入 ${name}`, percent: start });
-    for (let percent = 20; percent <= 100; percent += 20) {
-      emitPreview<PartitionProgressEvent>('partition_progress', { name, done: percent, total: 100, percent });
-      activity(`正在还原 ${name} 镜像（${percent}%）`, start + width * 0.3 * (percent / 100));
-      await wait(70);
-    }
-    activity(`正在压缩 ${name} 镜像，大分区需要一两分钟…`);
-    await wait(250);
-    const chunks = Math.max(1, Math.round(sizes[i] * 1.2));
-    for (let chunk = 1; chunk <= chunks; chunk++) {
-      const base = start + width * 0.45;
-      activity(`正在发送 ${name}_a（第 ${chunk}/${chunks} 块，255 MB）`, base + width * 0.55 * ((chunk - 1) / chunks));
-      await wait(450);
-      log(`Sending sparse '${name}_a' ${chunk}/${chunks} (262140 KB) OKAY [  4.8s]`);
-      activity(`手机正在写入 ${name}_a（第 ${chunk}/${chunks} 块）`, base + width * 0.55 * ((chunk - 0.4) / chunks));
-      await wait(250);
-      log(`Writing '${name}_a' OKAY [  1.9s]`);
-    }
-    before += sizes[i];
+    log(`  ├─ [${i + 1}/${parts.length}] 刷写 ${name}_a（DAT）`);
+    waitedFor = name;
+    const sparse = await handoff[i].promise;
+    waitedFor = null;
+    taken[i].resolve();
+    const from = overall();
+    const to = from + 80 * 0.55 * (bytes / totalSize);
+    activity(`正在刷入 ${name}_a…`, from);
+    await pause(120);
+    await flashImage(`${name}_a`, sparse, from, to);
+    flashWeight += bytes;
   }
   stage(5);
+  unit++;
   activity(preserveData ? '保留用户数据' : '正在清除用户数据…');
   log(preserveData ? '[userdata] 保留用户数据' : 'fastboot erase userdata OKAY');
-  await wait(600);
+  await pause(900);
   stage(6);
   log(reboot ? 'fastboot reboot OKAY' : '[提示] 已关闭自动重启');
-  await wait(500);
+  await pause(500);
 }
 
 const previewPlan: ExpandPlan = {

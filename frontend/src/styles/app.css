@@ -168,8 +168,9 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .progress-meta { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
 .progress-meta span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .progress-meta b { flex: none; color: var(--ink); font-variant-numeric: tabular-nums; }
-.progress-track { height: 8px; overflow: hidden; border-radius: 99px; background: var(--line-soft); }
-.progress-track span { display: block; height: 100%; border-radius: 99px; background: var(--ink); transition: width .3s ease; }
+.progress-track { height: 8px; overflow: hidden; border-radius: 99px; background: var(--line-soft); contain: layout paint; }
+/* 宽度由 useSmoothProgress 每帧写入，不用 CSS 过渡 */
+.progress-track span { display: block; width: 0; height: 100%; border-radius: 99px; background: var(--ink); }
 
 .segmented { display: inline-flex; padding: 3px; border-radius: var(--r-md); background: var(--canvas); }
 .segmented button { height: 28px; padding: 0 12px; border-radius: var(--r-sm); color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -386,7 +387,7 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .rail-tool.active .rail-tool-icon.boardid { color: #fff; background: #0d9488; }
 .timeline li.failed { color: var(--ink); font-weight: 600; }
 .timeline li.failed .tl-dot { border-color: var(--danger); color: #fff; background: var(--danger); }
-.timeline li small { overflow: hidden; max-width: 320px; text-overflow: ellipsis; white-space: nowrap; }
+.timeline li small { display: grid; overflow: hidden; max-width: 320px; text-overflow: ellipsis; white-space: nowrap; }
 .timeline li.failed small { color: var(--danger); }
 .board-id { display: grid; justify-items: start; gap: 6px; padding-bottom: 6px; }
 .board-id-label { color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -437,12 +438,27 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 @keyframes progress-flow { from { background-position: -220px 0; } to { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .progress-track.busy span { animation: none; } }
 
+/* 当前动作、进度明细和提示是一组（组内不用 gap），收起的内容不占高度 */
+.now { display: grid; min-width: 0; }
 .now-row { display: flex; align-items: center; gap: 8px; min-height: 22px; color: var(--body); font-size: 13px; }
 .now-row > svg { flex: none; color: var(--muted); }
-.now-text { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.now-text em { color: var(--muted); font-style: normal; font-weight: 400; }
+.now-text { flex: 1; display: grid; min-width: 0; color: var(--ink); font-weight: 600; }
+.now-elapsed { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; animation: fade-in .4s ease both; }
 .now-clock { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .now-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+/* 内边距放在会收起的容器里面，收起时一起变成 0 */
+.now-detail .detail-swap { padding: 7px 0 1px 22px; }
+.tool-detail .detail-swap { padding-top: 9px; }
+.now-extra > .reveal-inner > * { margin-top: 12px; }
+/* 后台准备下一个分区：比当前动作更轻的一行 */
+.now-bg .bg-line { display: flex; align-items: center; gap: 8px; padding: 6px 0 1px 22px; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.now-bg .bg-line > svg { flex: none; }
+.now-bg .bg-text { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.now-bg .bg-bar { position: relative; flex: none; width: 64px; height: 3px; overflow: hidden; border-radius: 99px; background: var(--line-soft); }
+.now-bg .bg-bar > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--muted); transition: width .3s linear, background-color .35s ease; }
+.now-bg .bg-pct { flex: none; min-width: 3ch; }
+.now-bg .bg-line.ready { color: var(--muted); }
+.now-bg .bg-line.ready .bg-bar > span { background: var(--success); }
 .wait-help { align-items: center; }
 .wait-help > span { flex: 1; }
 .wait-help .btn { flex: none; }
@@ -455,3 +471,62 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 
 /* macOS：系统红绿灯按钮悬浮在左上角，标题栏左侧让出位置 */
 .titlebar.mac { padding-left: 84px; padding-right: 14px; }
+
+/* ============ 动效 ============ */
+/*
+ * 节奏：内容替换 .2s 出 / .32s 进；展开收起 .38s；完成一步时对勾弹出 .42s，
+ * 连接线 .45s 向下填满，下一步在 .15s 后亮起。缓动统一用减速曲线，开始快、结束柔。
+ */
+
+/* 文字替换：旧内容向上淡出，新内容从下方淡入，叠在同一位置 */
+.swap { display: inline-grid; min-width: 0; max-width: 100%; vertical-align: bottom; }
+.swap-layer { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swap-in { animation: swap-in .32s cubic-bezier(.2, .8, .2, 1) both; }
+.swap-out { animation: swap-out .2s cubic-bezier(.4, 0, 1, 1) both; pointer-events: none; }
+@keyframes swap-in { from { opacity: 0; transform: translateY(.45em); filter: blur(1.5px); } }
+@keyframes swap-out { to { opacity: 0; transform: translateY(-.45em); filter: blur(1.5px); } }
+@keyframes fade-in { from { opacity: 0; } }
+
+/* 展开 / 收起：高度（0fr ↔ 1fr）和透明度一起过渡；展开时稍晚淡入，收起时先淡出 */
+.reveal { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .38s cubic-bezier(.4, 0, .2, 1), opacity .18s ease; }
+.reveal.open { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows .38s cubic-bezier(.4, 0, .2, 1), opacity .3s ease .1s; }
+.reveal-inner { min-width: 0; min-height: 0; overflow: hidden; }
+
+/* 进度明细：小进度条 + 数字 */
+.detail-swap { display: grid; width: 100%; }
+.detail-line { display: flex; align-items: center; gap: 10px; min-height: 18px; color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.detail-bar { position: relative; flex: none; width: 112px; height: 4px; overflow: hidden; border-radius: 99px; background: var(--line-soft); }
+.detail-bar > span { position: absolute; top: 0; bottom: 0; left: 0; width: 0; border-radius: inherit; background: var(--ink); transition: width .3s linear, background-color .35s ease; }
+.detail-line.complete .detail-bar > span { background: var(--success); }
+/* 手机写入：按预计用时推进到 92%，写完再补满；没有预计用时就来回流动 */
+.detail-bar.expect > span { animation: detail-expect var(--eta, 2s) cubic-bezier(.2, .6, .35, 1) forwards; }
+.detail-bar.sweep > span { width: 34%; animation: detail-sweep 1.4s cubic-bezier(.45, 0, .55, 1) infinite; }
+@keyframes detail-expect { from { width: 0; } to { width: 92%; } }
+@keyframes detail-sweep { from { transform: translateX(-105%); } to { transform: translateX(300%); } }
+.detail-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-kind { color: var(--body); font-weight: 600; }
+.detail-text b { display: inline-block; min-width: 3.4ch; color: var(--ink); font-weight: 600; text-align: right; }
+
+/* 时间线：圆点之间的连接线，完成一步时绿色向下填满 */
+.timeline li { position: relative; }
+.timeline li:not(:last-child)::before,
+.timeline li:not(:last-child)::after { content: ""; position: absolute; top: calc(50% + 13px); bottom: calc(11px - 50%); left: 11.25px; width: 1.5px; border-radius: 1px; background: var(--line); }
+.timeline li:not(:last-child)::after { background: var(--success); transform: scaleY(0); transform-origin: top; transition: transform .45s cubic-bezier(.4, 0, .2, 1); }
+.timeline li.done:not(:last-child)::after { transform: scaleY(1); }
+.tl-dot { transition: background-color .3s ease, border-color .3s ease, color .3s ease, box-shadow .4s ease; }
+/* 当前步骤：圆点外一圈淡淡的光晕，等连接线填到再亮起 */
+.timeline li.active .tl-dot { box-shadow: 0 0 0 4px rgb(17 19 24 / 7%); transition-delay: .15s; }
+.tl-check { animation: tl-pop .42s cubic-bezier(.34, 1.56, .64, 1) both; }
+.tl-dot .tl-spin { animation: spin .9s linear infinite, tl-appear .3s ease .15s both; }
+.timeline li.done small { animation: fade-in .35s ease both; }
+@keyframes tl-pop { from { opacity: 0; transform: scale(.3); } }
+@keyframes tl-appear { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .swap-in, .now-elapsed, .tl-check, .timeline li.done small { animation: none; }
+  .swap-out { visibility: hidden; animation: none; }
+  .tl-dot .tl-spin { animation: spin .9s linear infinite; }
+  .reveal, .reveal.open, .tl-dot, .timeline li::after, .detail-bar > span { transition: none; }
+  .detail-bar.expect > span { width: 60%; animation: none; }
+  .detail-bar.sweep > span { width: 100%; opacity: .35; animation: none; }
+}
