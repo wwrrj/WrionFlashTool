@@ -1059,3 +1059,17 @@ fn test_img2simg_progress_records() {
     assert_eq!((empty.done, empty.total), (0, 1));
 }
 
+#[test]
+fn test_parse_logical_partitions() {
+    use wrion_flash_tool_lib::flash::parse_logical_partitions;
+
+    let out = "(bootloader) is-logical:system_a:yes\n(bootloader) is-logical:boot_a:no\n\
+               (bootloader) partition-size:system_a:0x114B00000\n(bootloader) is-logical:vendor_b-cow:yes\n\
+               (bootloader) is-logical:system_a:yes\nall: \nFinished. Total time: 0.050s\n";
+    assert_eq!(parse_logical_partitions(out), Some(vec!["system_a".to_string(), "vendor_b-cow".to_string()]));
+    // 刚刷过空 super：只有物理分区，返回空列表（不是读不到）
+    assert_eq!(parse_logical_partitions("(bootloader) is-logical:boot_a:no\n"), Some(vec![]));
+    // 没有任何 is-logical 项：读不到列表，调用方要退回逐个删除
+    assert_eq!(parse_logical_partitions("getvar:all FAILED (remote: 'unknown command')"), None);
+}
+

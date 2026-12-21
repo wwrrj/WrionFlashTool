@@ -808,6 +808,26 @@ fn create_logical_partitions_from_profile(profile: &FlashProfile, session: &Devi
     ok_any
 }
 
+/// fastbootd 的 `getvar all` 里列出的逻辑分区（`is-logical:<名称>:yes`）。
+/// 输出里没有任何 is-logical 项（命令失败、不是 fastbootd 等）时返回空，调用方应退回逐个删除。
+fn existing_logical_partitions(session: &DeviceSession) -> Option<Vec<String>> {
+    let res = session.run_fastboot(&["getvar", "all"], Some("读取 super 中的逻辑分区"), true).ok()?;
+    parse_logical_partitions(&res.text)
+}
+
+pub fn parse_logical_partitions(text: &str) -> Option<Vec<String>> {
+    let re = Regex::new(r"is-logical:([^:\s]+):\s*(yes|no)").ok()?;
+    let mut seen = false;
+    let mut names = Vec::new();
+    for caps in re.captures_iter(text) {
+        seen = true;
+        if &caps[2] == "yes" && !names.iter().any(|n| n == &caps[1]) {
+            names.push(caps[1].to_string());
+        }
+    }
+    seen.then_some(names)
+}
+
 fn clear_profile_logical_partitions(profile: &FlashProfile, session: &DeviceSession) {
     let selected_suffix = if profile.slot_suffix.is_empty() {
         ""
@@ -842,6 +862,21 @@ fn clear_profile_logical_partitions(profile: &FlashProfile, session: &DeviceSess
     session
         .logger
         .write("  │  清理现有动态逻辑分区（含另一槽位与 COW）以释放 super 空间");
+    session.activity("正在清理 super 中的旧逻辑分区…", None);
+    // 先问手机 super 里实际有哪些逻辑分区，只删存在的。刚刷过空 super 时通常一个都没有，
+    // 逐个名字盲删要发几十条命令（每条约 0.3 秒）。读不到列表时照旧全部尝试删除。
+    match existing_logical_partitions(session) {
+        Some(existing) => {
+            names.retain(|name| existing.iter().any(|e| e == name));
+            session.logger.write(&format!(
+                "  │  super 中现有逻辑分区 {} 个，需要删除 {} 个{}",
+                existing.len(),
+                names.len(),
+                if names.is_empty() { String::new() } else { format!("：{}", names.join(", ")) }
+            ));
+        }
+        None => session.logger.write("  │  读不到逻辑分区列表，逐个尝试删除"),
+    }
     for name in names {
         let _ = session.run_fastboot(
             &["delete-logical-partition", &name],
