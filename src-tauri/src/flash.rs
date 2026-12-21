@@ -51,12 +51,7 @@ pub fn recreate_logical_partition(
         Some(&format!("delete-logical-partition {}", name)),
         true,
     );
-    let size_str = size_bytes.to_string();
-    let res = session.run_fastboot(
-        &["create-logical-partition", name, &size_str],
-        Some(&format!("create-logical-partition {} {}", name, size_bytes)),
-        true,
-    )?;
+    let res = create_logical_partition(session, name, size_bytes)?;
     if res.code != 0 {
         bail!("创建逻辑分区 {} 失败（{}）：{}", name, res.code, res.text);
     }
@@ -113,14 +108,25 @@ fn ensure_logical_partition(
                 ));
             }
         } else {
-            session.logger.write(&format!(
-                "  │  {} 尚不存在，跳过 resize，直接删除并重建",
-                partition
-            ));
+            // 分区不存在：直接创建，省掉一条删除命令；创建失败（例如其实存在但打不开）再删除重建
+            session.logger.write(&format!("  │  {} 尚不存在，直接创建", partition));
+            if create_logical_partition(session, partition, required_bytes)?.code == 0 {
+                return Ok(());
+            }
+            session.logger.write(&format!("  │  直接创建 {} 失败，改为删除并重建", partition));
         }
     }
 
     recreate_logical_partition(session, partition, required_bytes)
+}
+
+fn create_logical_partition(session: &DeviceSession, name: &str, size_bytes: u64) -> Result<ProcessResult> {
+    let size_str = size_bytes.to_string();
+    session.run_fastboot(
+        &["create-logical-partition", name, &size_str],
+        Some(&format!("create-logical-partition {} {}", name, size_bytes)),
+        true,
+    )
 }
 
 fn flashed_partitions(text: &str) -> Vec<String> {
