@@ -373,7 +373,7 @@ export function App() {
       label: 'Super 扩容 / 恢复',
       hint: '分区容量不足时使用',
       icon: <HardDrive size={15} />,
-      unavailable: !profile ? '需要先选择刷机包' : !profile.expansion?.enabled ? '当前刷机包未提供扩容' : undefined,
+      unavailable: !profile ? '需要先选择刷机包' : undefined,
       active: step === 'expand',
       onOpen: openExpand,
     },
@@ -432,8 +432,8 @@ export function App() {
           onRetryWipe={() => void retryWipe()} onAgain={again} onClose={() => { if (isTauri()) void getCurrentWindow().close(); }} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder}
         />
       )}
-      {step === 'expand' && profile?.expansion && (
-        <ExpandPage profile={profile} config={profile.expansion} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={exitExpand} />
+      {step === 'expand' && profile && (
+        <ExpandPage profile={profile} serial={devices.selectedSerial} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={exitExpand} />
       )}
       {step === 'boardid' && (
         <BoardIdPage onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={() => setStep(returnStep)} />

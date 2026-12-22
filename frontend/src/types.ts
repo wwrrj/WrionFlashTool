@@ -260,8 +260,25 @@ export interface BackupInfo {
 /** 改分区时使用哪个 Recovery：刷机包内置（默认）、自选镜像、手机上已装好的。 */
 export type RecoveryChoice = { kind: 'package' } | { kind: 'image'; path: string } | { kind: 'installed' };
 
+/** 一份官方分区表（gpt_both0.bin），在 Fastboot 下刷入，不需要扩容前的备份。 */
+export interface OfficialGptInfo {
+  source: string;
+  label: string;
+  device?: string | null;
+  super_bytes?: number | null;
+  supported: boolean;
+  problems: string[];
+  warnings: string[];
+}
+
+/** needs_upgrade：手机是另一版分区布局，还没有写入任何内容，要在 Recovery 里连数据一起升级。 */
+export interface GptRestoreOutcome {
+  status: 'restored' | 'unchanged' | 'needs_upgrade';
+  message: string;
+}
+
 export interface ExpandProgressEvent {
-  phase: 'plan' | 'apply' | 'restore' | 'id' | 'root';
+  phase: 'plan' | 'apply' | 'restore' | 'official' | 'id' | 'root';
   steps: string[];
   /** 当前步骤序号（从 0 开始）；等于 steps.length 表示全部完成。 */
   current: number;

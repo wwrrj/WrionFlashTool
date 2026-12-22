@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, CheckCircle2, FileArchive, Folder, FolderOpen, HardDrive, RotateCcw, TriangleAlert,
+  ArrowLeft, ArrowRight, CheckCircle2, FileArchive, FileCog, Folder, FolderOpen, HardDrive, RotateCcw, TriangleAlert,
 } from 'lucide-react';
 import { BackupGuardModal } from '../components/BackupGuardModal';
 import { PageFrame } from '../components/PageFrame';
@@ -8,11 +8,12 @@ import { ToolProgress } from '../components/ToolProgress';
 import { useExpandProgress } from '../hooks/useExpandProgress';
 import { api, pickFile, pickFolder } from '../lib/api';
 import { errorMessage, GIB } from '../lib/format';
-import type { BackupInfo, ExpandPlan, ExpansionConfig, FlashProfile, RecoveryChoice } from '../types';
+import type { BackupInfo, ExpandPlan, FlashProfile, OfficialGptInfo, RecoveryChoice } from '../types';
 
 interface ExpandPageProps {
   profile: FlashProfile;
-  config: ExpansionConfig;
+  /** “连接手机”里选中的手机。 */
+  serial: string | null;
   logs: string[];
   onShowLogs: () => void;
   onLog: (line: string) => void;
@@ -23,18 +24,22 @@ interface ExpandPageProps {
 }
 
 type Tab = 'expand' | 'restore';
+/** 恢复方式：扩容前的备份（经 Recovery 写回），或官方包里的分区表（在 Fastboot 下刷入）。 */
+type RestoreWay = 'backup' | 'official';
+type RecoveryKind = RecoveryChoice['kind'];
 /**
  * 扩容：start → reading（读取方案）→ confirm → running → done
- * 恢复：start（选择备份）→ confirm → running → done
+ * 恢复：start（选择备份或官方分区表）→ confirm → running → done
  */
-type RecoveryKind = RecoveryChoice['kind'];
 type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'done';
 
 const gib = (bytes?: number | null) => (bytes ? `${(bytes / GIB).toFixed(2)} GiB` : '—');
 
-export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyChange, onExit }: ExpandPageProps) {
+export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyChange, onExit }: ExpandPageProps) {
+  // 官方线刷包没有扩容配置，只能用来恢复官方分区表
+  const config = profile.expansion?.enabled ? profile.expansion : null;
   const hasPackageRecovery = profile.boot_chain.some((op) => op.action === 'flash' && op.partition.startsWith('recovery') && op.file);
-  const [tab, setTab] = useState<Tab>('expand');
+  const [tab, setTab] = useState<Tab>(config ? 'expand' : 'restore');
   const [stage, setStage] = useState<Stage>('start');
   const [error, setError] = useState<string | null>(null);
   const [word, setWord] = useState('');
@@ -43,6 +48,8 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
   const [selected, setSelected] = useState<BackupInfo | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [result, setResult] = useState('');
+  /** 恢复时手机本来就是官方大小，什么都没有写入。 */
+  const [unchanged, setUnchanged] = useState(false);
   /** 扩容备份已另存的副本；为空时强制弹窗，不能继续。 */
   const [copies, setCopies] = useState<string[]>([]);
   const [backupAcked, setBackupAcked] = useState(false);
@@ -52,12 +59,19 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
   const [recImage, setRecImage] = useState<string | null>(null);
   const recovery: RecoveryChoice | null = recKind === 'image' ? (recImage ? { kind: 'image', path: recImage } : null) : { kind: recKind };
 
+  /** 用户没有手动选过恢复方式时为空：有可用的备份就用备份，否则用官方分区表。 */
+  const [pickedWay, setPickedWay] = useState<RestoreWay | null>(null);
+  const [gpts, setGpts] = useState<OfficialGptInfo[]>([]);
+  const [gpt, setGpt] = useState<OfficialGptInfo | null>(null);
+  const way: RestoreWay = !config ? 'official' : pickedWay ?? (backups.some((b) => b.supported) ? 'backup' : 'official');
+
   const busy = stage === 'reading' || stage === 'running';
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 
-  const expandWord = config.confirm_word || 'EXPAND';
-  const restoreWord = config.restore_confirm_word || 'RESTORE';
+  const expandWord = config?.confirm_word || 'EXPAND';
+  const restoreWord = way === 'official' ? 'RESTORE' : config?.restore_confirm_word || 'RESTORE';
 
+  const hasConfig = Boolean(config);
   const switchTab = (next: Tab) => {
     setTab(next);
     setStage('start');
@@ -67,13 +81,20 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
 
   useEffect(() => {
     if (tab !== 'restore') return;
+    api.officialGptList()
+      .then((list) => {
+        setGpts((prev) => [...prev.filter((g) => !list.some((x) => x.source === g.source)), ...list]);
+        setGpt((prev) => prev ?? list.find((g) => g.supported) ?? null);
+      })
+      .catch(() => undefined);
+    if (!hasConfig) return;
     api.listBackups()
       .then((list) => {
         setBackups(list);
         setSelected((prev) => prev ?? list.find((b) => b.supported) ?? null);
       })
       .catch(() => setBackups([]));
-  }, [tab]);
+  }, [tab, hasConfig]);
 
   /** 执行一个长任务：期间显示实时进度，失败时回到 fallback 阶段并显示错误。 */
   const runTask = async (running: Stage, fallback: Stage, task: () => Promise<void>) => {
@@ -108,8 +129,18 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
   });
 
   const restore = () => runTask('running', 'confirm', async () => {
-    if (!selected || !recovery) return;
-    const message = await api.restoreBackup(selected.path, word, recovery);
+    let message: string;
+    setUnchanged(false);
+    if (way === 'official') {
+      if (!gpt) return;
+      const outcome = await api.restoreOfficialGpt(serial, gpt.source, word);
+      message = outcome.message;
+      if (outcome.status === 'needs_upgrade') throw new Error(`${message}\n工具不会写入这份分区表，请换用和手机同一版布局的官方包。`);
+      setUnchanged(outcome.status === 'unchanged');
+    } else {
+      if (!selected || !recovery) return;
+      message = await api.restoreBackup(selected.path, word, recovery);
+    }
     onLog(`[分区表还原成功] ${message}`);
     setResult(message);
     setStage('done');
@@ -131,8 +162,23 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
     }
   };
 
+  /** 用户手动选择的官方分区表：检查后加入列表并选中。 */
+  const addGpt = async (path: string | null) => {
+    if (!path) return;
+    setInspecting(true);
+    setError(null);
+    try {
+      const info = await api.inspectOfficialGpt(path);
+      setGpts((prev) => [info, ...prev.filter((g) => g.source !== info.source)]);
+      setGpt(info);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setInspecting(false);
+    }
+  };
 
-  const tabs = (
+  const tabs = config && (
     <div className="segmented wide">
       <button className={tab === 'expand' ? 'on' : ''} onClick={() => switchTab('expand')} disabled={busy}><HardDrive size={14} /> 扩容 Super</button>
       <button className={tab === 'restore' ? 'on' : ''} onClick={() => switchTab('restore')} disabled={busy}><RotateCcw size={14} /> 恢复官方分区表</button>
@@ -169,7 +215,7 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
   // ---------- 执行中：实时进度 ----------
   if (busy) {
     const title = stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
-    const description = stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : '整个过程需要几分钟，期间手机会多次重启。';
+    const description = stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : stage === 'running' && way === 'official' && tab === 'restore' ? '全程在 Fastboot 画面进行，通常不到一分钟。' : '整个过程需要几分钟，期间手机会多次重启。';
     return <ToolProgress title={title} description={description} progress={progress} logs={logs} onShowLogs={onShowLogs} />;
   }
 
@@ -201,11 +247,15 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
       </PageFrame>
     ) : (
       <PageFrame
-        title="官方分区表已恢复"
+        title={unchanged ? '不需要恢复' : '官方分区表已恢复'}
         description={result}
-        primary={<button className="btn primary large" onClick={() => onExit(false)}>完成</button>}
+        primary={profile.kind === 'official' && !unchanged
+          ? <button className="btn primary large" onClick={() => onExit(true)}>继续刷入官方包 <ArrowRight size={17} /></button>
+          : <button className="btn primary large" onClick={() => onExit(false)}>完成</button>}
       >
-        <div className="callout warn strong"><TriangleAlert size={17} /><span><b>请立即刷入官方完整线刷包</b>，不要直接开机。</span></div>
+        {unchanged
+          ? <div className="callout info"><CheckCircle2 size={16} /><span>手机停在 Fastboot 画面，长按电源键约 10 秒就能重启回原来的系统。</span></div>
+          : <div className="callout warn strong"><TriangleAlert size={17} /><span><b>现在手机里没有能启动的系统，先别重启。</b>{profile.kind === 'official' ? '点“继续刷入官方包”，选择会清空手机的完整线刷。' : '请换成官方线刷包，完整刷入一次后再开机。'}</span></div>}
       </PageFrame>
     );
   }
@@ -247,7 +297,7 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
         primary={<button className="btn primary large" disabled={!recovery} onClick={() => void readPlan()}>读取扩容方案 <ArrowRight size={17} /></button>}
       >
         {tabs}
-        <div className="callout danger"><TriangleAlert size={16} /><span>扩容会重新划分手机的 GPT 分区表，<b>手机里的全部数据都会被清空</b>。开始前会自动备份分区表并压缩保存。</span></div>
+        <div className="callout danger"><TriangleAlert size={16} /><span>扩容会重新划分手机的 GPT 分区表，<b>手机里的全部数据都会被清空</b>。开始前会自动备份分区表，请留好它；万一丢了，还可以用同版布局的官方分区表恢复。</span></div>
         {recoveryCard}
         <section className="card">
           <div className="card-title">流程</div>
@@ -263,28 +313,85 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
   }
 
   // ---------- 恢复 ----------
-  if (stage === 'confirm' && selected) {
+  const official = way === 'official';
+  if (stage === 'confirm' && (official ? gpt : selected)) {
     return (
       <PageFrame
         title="确认恢复"
-        description="恢复会把分区表改回扩容前的样子，并清空手机数据。"
+        description="恢复会把 Super 改回官方大小，并清空手机数据。"
         secondary={<button className="btn" onClick={() => setStage('start')}><ArrowLeft size={15} /> 上一步</button>}
         primary={<button className="btn danger large" disabled={word.trim() !== restoreWord} onClick={() => void restore()}>恢复官方分区表</button>}
       >
         {tabs}
         <section className="card">
-          <dl className="kv big">
-            <div><dt>备份</dt><dd className="mono">{selected.file_name}</dd></div>
-            <div><dt>机型</dt><dd className="mono">{selected.device || '未记录'}</dd></div>
-            <div><dt>备份时间</dt><dd>{selected.created || '—'}</dd></div>
-            <div><dt>恢复后 Super</dt><dd className="mono">{gib(selected.super_old_bytes)}</dd></div>
-          </dl>
+          {official && gpt ? (
+            <dl className="kv big">
+              <div><dt>分区表</dt><dd>{gpt.label}</dd></div>
+              <div><dt>机型</dt><dd className="mono">{gpt.device || '文件未写明'}</dd></div>
+              <div><dt>恢复后 Super</dt><dd className="mono">{gib(gpt.super_bytes)}</dd></div>
+              <div><dt>写入范围</dt><dd>只写 <span className="mono">partition:0</span>，引导和基带不动</dd></div>
+            </dl>
+          ) : selected && (
+            <dl className="kv big">
+              <div><dt>备份</dt><dd className="mono">{selected.file_name}</dd></div>
+              <div><dt>机型</dt><dd className="mono">{selected.device || '未记录'}</dd></div>
+              <div><dt>备份时间</dt><dd>{selected.created || '—'}</dd></div>
+              <div><dt>恢复后 Super</dt><dd className="mono">{gib(selected.super_old_bytes)}</dd></div>
+            </dl>
+          )}
         </section>
+        {official && <div className="callout info"><CheckCircle2 size={16} /><span>写入前会逐个核对手机的分区大小。对不上就停下，不会写入。</span></div>}
         <section className="card danger-card">
-          <div className="card-title"><TriangleAlert size={18} /> 恢复后必须立即刷入官方完整线刷包</div>
-          <p className="muted">恢复会清空手机数据，且不要直接开机。确认后在下方输入 <code>{restoreWord}</code>。</p>
+          <div className="card-title"><TriangleAlert size={18} /> 恢复后必须接着刷入官方完整线刷包</div>
+          <p className="muted">恢复会清空手机数据，刷完官方包之前不能开机。确认后在下方输入 <code>{restoreWord}</code>。</p>
           <input className="input mono big" value={word} onChange={(e) => setWord(e.target.value)} placeholder={`输入 ${restoreWord}`} />
         </section>
+        {errorBox}
+      </PageFrame>
+    );
+  }
+  const ways = config && (
+    <div className="choice-grid">
+      <button className={`choice ${official ? '' : 'selected'}`} aria-pressed={!official} onClick={() => { setPickedWay('backup'); setError(null); }}>
+        <strong>我有扩容前的备份</strong>
+        <p>用扩容时自动生成的备份压缩包，原样写回。</p>
+      </button>
+      <button className={`choice ${official ? 'selected' : ''}`} aria-pressed={official} onClick={() => { setPickedWay('official'); setError(null); }}>
+        <strong>没有备份，用官方分区表</strong>
+        <p>在 Fastboot 下刷入官方包里的分区表，不需要 Recovery。</p>
+      </button>
+    </div>
+  );
+  if (official) {
+    return (
+      <PageFrame
+        title="恢复官方分区表"
+        description="把扩容过的 Super 改回官方大小，之后就能刷回官方系统。"
+        secondary={back}
+        hint={gpt && !gpt.supported ? '这份分区表不能用' : !gpt ? '请先选择官方分区表' : undefined}
+        primary={<button className="btn primary large" disabled={!gpt?.supported || inspecting} onClick={() => { setWord(''); setStage('confirm'); }}>下一步 <ArrowRight size={17} /></button>}
+      >
+        {tabs}
+        {ways}
+        <div className="backup-list">
+          {gpts.length === 0 && <div className="empty-block"><p>工具没有内置这个机型的官方分区表。请选择小米官方线刷包里的 <code>gpt_both0.bin</code>，它在 images 文件夹里。</p></div>}
+          {gpts.map((g) => (
+            <button key={g.source} className={`backup-item ${gpt?.source === g.source ? 'selected' : ''} ${g.supported ? '' : 'bad'}`} onClick={() => setGpt(g)}>
+              <FileCog size={18} />
+              <span className="backup-text">
+                <strong title={g.source}>{g.label}</strong>
+                <small>{[g.device, g.super_bytes && `官方 Super ${gib(g.super_bytes)}`].filter(Boolean).join(' · ') || '无法读取'}</small>
+              </span>
+              {g.supported ? <span className="badge ok"><CheckCircle2 size={13} /> 可用</span> : <span className="badge bad"><TriangleAlert size={13} /> 不可用</span>}
+            </button>
+          ))}
+        </div>
+        {gpt && !gpt.supported && <div className="callout danger"><TriangleAlert size={16} /><span>{gpt.problems.join('；')}</span></div>}
+        {gpt?.supported && gpt.warnings.length > 0 && <div className="callout warn"><TriangleAlert size={16} /><span>{gpt.warnings.join('；')}</span></div>}
+        <div className="inline-actions">
+          <button className="btn" onClick={() => void pickFile('官方分区表', ['bin', 'zip']).then(addGpt)} disabled={inspecting}><FileCog size={15} /> 选择 gpt_both0.bin 或压缩包</button>
+          <button className="link-btn" onClick={() => void pickFolder().then(addGpt)} disabled={inspecting}><Folder size={14} /> 选择官方包文件夹</button>
+        </div>
         {errorBox}
       </PageFrame>
     );
@@ -292,14 +399,15 @@ export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyCha
   return (
     <PageFrame
       title="恢复官方分区表"
-      description="选择扩容时生成的备份压缩包。工具会检查它是否完整、是否属于当前机型，符合要求才能继续。"
+      description="把扩容过的 Super 改回官方大小，之后就能刷回官方系统。"
       secondary={back}
       hint={selected && !selected.supported ? '这个备份不能用于当前刷机包' : !selected ? '请先选择备份' : needImage}
       primary={<button className="btn primary large" disabled={!selected?.supported || !recovery || inspecting} onClick={() => { setWord(''); setStage('confirm'); }}>下一步 <ArrowRight size={17} /></button>}
     >
       {tabs}
+      {ways}
       <div className="backup-list">
-        {backups.length === 0 && <div className="empty-block"><p>刷机包的备份文件夹里没有找到备份。请用下方按钮选择你保存的备份压缩包。</p></div>}
+        {backups.length === 0 && <div className="empty-block"><p>刷机包的备份文件夹里没有找到备份。请用下方按钮选择你保存的备份压缩包，或改用官方分区表。</p></div>}
         {backups.map((b) => (
           <button key={b.path} className={`backup-item ${selected?.path === b.path ? 'selected' : ''} ${b.supported ? '' : 'bad'}`} onClick={() => setSelected(b)}>
             {b.kind === 'zip' ? <FileArchive size={18} /> : <Folder size={18} />}

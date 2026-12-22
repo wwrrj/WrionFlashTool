@@ -5,7 +5,7 @@ import { isMac } from './platform';
 import type {
   FlashPrepareEvent,
   BackupInfo, BoardIdFix, DetailKind, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
-  FlashStageEvent, PackageInfo, RecoveryChoice, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
+  FlashStageEvent, GptRestoreOutcome, OfficialGptInfo, PackageInfo, RecoveryChoice, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
 } from '../types';
 
 export const isTauri = () =>
@@ -43,6 +43,10 @@ const previewOfficialProfile: FlashProfile = {
 const previewBackups: BackupInfo[] = [
   { path: 'D:\\Preview\\ROM\\backup\\shennong-super-expand-20260920-101500.zip', file_name: 'shennong-super-expand-20260920-101500.zip', kind: 'zip', device: 'shennong', disk: '/dev/block/sda', created: '2026-09-20 10:15', super_old_bytes: 10737418240, super_new_bytes: 17179869184, supported: true, problems: [], warnings: [] },
   { path: 'D:\\Downloads\\houji-super-expand-20260901-090000.zip', file_name: 'houji-super-expand-20260901-090000.zip', kind: 'zip', device: 'houji', disk: '/dev/block/sda', created: '2026-09-01 09:00', super_old_bytes: 10737418240, super_new_bytes: 17179869184, supported: false, problems: ['备份来自 houji，当前刷机包支持 shennong'], warnings: [] },
+];
+
+const previewGpt: OfficialGptInfo[] = [
+  { source: 'D:\\Preview\\ROM\\images\\gpt_both0.bin', label: '当前刷机包自带的分区表', device: 'shennong', super_bytes: 11811160064, supported: true, problems: [], warnings: [] },
 ];
 
 export const PREVIEW_EXPAND_EVENT = 'preview:expand_progress';
@@ -440,12 +444,23 @@ export const api = {
     await simulateExpand('apply', ['连接手机', '准备 Recovery', '进入 Recovery', '核对机型与权限', '准备分区工具', '读取分区表', '备份分区表', '清除数据', '重写分区表', '格式化 userdata']);
     return 'D:\\Preview\\ROM\\backup\\shennong-super-expand-20261010-170000.zip';
   },
-  listBackups: (): Promise<BackupInfo[]> => (isTauri() ? invoke('list_backups_cmd', {}) : Promise.resolve(previewBackups)),
+  /** 预览时地址栏带 ?backups=none 模拟没有备份 */
+  listBackups: (): Promise<BackupInfo[]> => (isTauri() ? invoke('list_backups_cmd', {}) : Promise.resolve(previewQuery('backups') === 'none' ? [] : previewBackups)),
   inspectBackup: (backupPath: string): Promise<BackupInfo> => invoke('inspect_backup_cmd', { backupPath }),
   restoreBackup: async (backupPath: string, confirmWord: string, recovery: RecoveryChoice): Promise<string> => {
     if (isTauri()) return invoke('restore_backup_cmd', { backupPath, confirmWord, recovery });
     await simulateExpand('restore', ['检查备份', '连接手机', '准备 Recovery', '进入 Recovery', '核对机型与权限', '准备分区工具', '核对分区布局', '写入官方分区表', '核对分区范围', '清除数据']);
     return '官方分区表恢复成功';
+  },
+  officialGptList: (): Promise<OfficialGptInfo[]> => (isTauri() ? invoke('official_gpt_list_cmd', {}) : Promise.resolve(previewQuery('gpt') === 'none' ? [] : previewGpt)),
+  inspectOfficialGpt: (source: string): Promise<OfficialGptInfo> => invoke('inspect_official_gpt_cmd', { source }),
+  restoreOfficialGpt: async (chosenSerial: string | null, source: string, confirmWord: string): Promise<GptRestoreOutcome> => {
+    if (isTauri()) return invoke('restore_official_gpt_cmd', { chosenSerial, source, confirmWord });
+    await simulateExpand('official', ['检查分区表文件', '连接手机', '核对机型', '核对分区布局', '写入官方分区表', '核对分区大小', '清除数据']);
+    // ?gpt=same / old 模拟手机本来就是官方大小、手机是旧版布局
+    if (previewQuery('gpt') === 'old') return { status: 'needs_upgrade', message: '手机现在是另一版分区布局，有 10 个分区的位置或大小不同。目前什么都没有写入。' };
+    if (previewQuery('gpt') === 'same') return { status: 'unchanged', message: '手机的 Super 已经是官方大小，分区和数据都没有改动。' };
+    return { status: 'restored', message: '官方分区表已写入并核对通过，手机停在 Fastboot 画面。' };
   },
   openFolder: (path: string): Promise<void> => invoke('open_folder_cmd', { path }),
   /** 在资源管理器中打开所在目录并选中该文件。 */

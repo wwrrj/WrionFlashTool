@@ -45,7 +45,19 @@ ROM/
 
 ### Super 扩容与恢复
 
-扩容默认使用刷机包内置的 Recovery；包内是官方 Recovery（没有 root 权限的 ADB）时，可改选第三方镜像或手机上已装好的 Recovery。扩容前备份 GPT，备份校验通过后才修改分区。super / userdata 的分区编号按手机上的分区名查找。恢复时核对备份结构、磁盘、机型和其余分区的位置，并在完成后检查分区范围。
+扩容默认使用刷机包内置的 Recovery；包内是官方 Recovery（没有 root 权限的 ADB）时，可改选第三方镜像或手机上已装好的 Recovery。扩容前备份 GPT，备份校验通过后才修改分区。super / userdata 的分区编号按手机上的分区名查找。
+
+恢复官方分区表有两种方式：
+
+- **扩容前的备份**：经 Recovery 写回，写入前核对磁盘、机型和其余分区的位置，完成后检查分区范围。
+- **官方分区表**：在 Fastboot 下执行 `flash partition:0`，使用官方包 `images/gpt_both0.bin`（也可选择含有它的 zip），不需要备份和 Recovery。小米 14（houji）已内置。选到 `gpt_both4.bin`、`gpt_main0.bin` 等同套文件时，自动改用同一文件夹里的 `gpt_both0.bin`。
+
+写入官方分区表前逐个核对手机的分区大小：
+
+- `super` 之前的分区一致，只有尾部（`super` / `super_ext` / `userdata`）不同：直接在 Fastboot 下写入。
+- 手机的分区在官方表里不存在或变小（选了更旧的分区表）：拒绝写入。
+
+只处理 LUN 0，其他 `gpt_both1`–`gpt_both5` 对应引导、固件和基带，扩容不会改动，也不会刷入。恢复后必须完整刷入官方线刷包才能开机。
 
 ### 机型核对
 

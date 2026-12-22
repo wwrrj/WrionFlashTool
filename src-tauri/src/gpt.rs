@@ -1,10 +1,28 @@
-//! 解析 GPT 分区表：官方线刷包里的 `gpt_both0.bin`、`sgdisk --backup` 的备份，以及 `sgdisk --print` 的输出。
+//! 解析 GPT 分区表镜像，以及用官方线刷包里的 `gpt_both0.bin` 在 Fastboot 下恢复官方分区表。
+//!
+//! 扩容只改 LUN 0（/dev/block/sda）的 super 和 userdata，所以只刷 `partition:0`，其他 LUN 一律不动。
+//!
+//! 同一机型的官方分区表也有新旧几种布局（例如 devinfo 在旧布局的扇区 8192、新布局的 32768）。
+//! 直接把另一种布局刷进去，devinfo 等分区会错位，可能丢失解锁状态。因此写入前先核对：
+//! - super 之前的分区都一致，只是尾部（super / super_ext / userdata）不同：直接在 Fastboot 下写入；
+//! - 前面的分区也变了：返回 `needs_upgrade`，什么都不写入。
 
-use anyhow::{anyhow, bail, Result};
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
+use serde::Serialize;
+
+use crate::config::FlashProfile;
+use crate::device::{parse_size, DeviceSession};
+use crate::expand::ExpandProgress;
+use crate::model;
 
 pub const GPT_BOTH: &str = "gpt_both0.bin";
 const SIGNATURE: &[u8] = b"EFI PART";
+const MAX_GPT_BYTES: u64 = 1 << 20;
 /// 磁盘尾部、恢复时会重新划分的分区。新版官方分区表多了 super_ext，旧布局的手机上没有它。
 const TAIL: [&str; 3] = ["super", "super_ext", "userdata"];
 /// 是否属于会重新划分的尾部。super_ext 只有排在 super 之后才算。
@@ -15,6 +33,11 @@ fn is_tail(part: &GptPart, super_first: u64) -> bool {
 fn super_first(parts: &[GptPart]) -> u64 {
     parts.iter().find(|p| p.name == "super").map_or(u64::MAX, |p| p.first)
 }
+
+/// 内置的官方分区表：(机型代号, gpt_both0.bin)。
+const BUILTIN: &[(&str, &[u8])] = &[("houji", include_bytes!("../resources/gpt/houji/gpt_both0.bin"))];
+
+pub const STEPS: &[&str] = &["检查分区表文件", "连接手机", "核对机型", "核对分区布局", "写入官方分区表", "核对分区大小", "清除数据"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GptPart {
@@ -186,11 +209,312 @@ pub fn layout_diff(a: &[GptPart], b: &[GptPart]) -> Vec<String> {
     names
 }
 
+/// 用 Fastboot 能读到的分区大小核对布局。返回 (大小不一致的分区, 手机上没有或读不到的分区)。
+pub fn size_diff(official: &GptTable, size_of: impl Fn(&str) -> Option<u64>) -> (Vec<String>, Vec<String>) {
+    let (mut wrong, mut missing) = (Vec::new(), Vec::new());
+    let start = super_first(&official.parts);
+    for part in official.parts.iter().filter(|p| !is_tail(p, start)) {
+        match size_of(&part.name) {
+            Some(size) if size == part.sectors() * official.sector_bytes => {}
+            Some(_) => wrong.push(part.name.clone()),
+            None => missing.push(part.name.clone()),
+        }
+    }
+    (wrong, missing)
+}
+
+/// 一份可用于恢复的官方分区表。
+#[derive(Debug, Clone, Serialize)]
+pub struct OfficialGptInfo {
+    /// 传回给 [`restore`] 的标识：`builtin:<机型>` 或文件路径
+    pub source: String,
+    pub label: String,
+    /// 适用机型；文件里没有记录时为空
+    pub device: Option<String>,
+    pub super_bytes: Option<u64>,
+    pub supported: bool,
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreStatus {
+    /// 已写入官方分区表
+    Restored,
+    /// 手机本来就是官方大小，什么都没有写入
+    Unchanged,
+    /// 手机是另一版布局，什么都没有写入
+    NeedsUpgrade,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreOutcome {
+    pub status: RestoreStatus,
+    pub message: String,
+}
+
+fn device_in_misc(text: &str) -> Option<String> {
+    crate::backup::parse_plan(text).get("device").filter(|d| !d.is_empty()).cloned()
+}
+
+/// 官方包的 device 可能带地区后缀（houji_global），机型代号是下划线前面的部分。
+pub(crate) fn same_device(package_device: &str, product: &str) -> bool {
+    package_device == product || package_device.strip_prefix(product).is_some_and(|rest| rest.starts_with('_'))
+}
+
+fn read_limited(path: &Path) -> Result<Vec<u8>> {
+    let size = std::fs::metadata(path).with_context(|| format!("无法读取 {}", path.display()))?.len();
+    if size > MAX_GPT_BYTES {
+        bail!("{} 太大，不是分区表文件", path.display());
+    }
+    Ok(std::fs::read(path)?)
+}
+
+/// 选到了同一套里的别的文件（gpt_both4.bin、gpt_main0.bin…）时，找同一文件夹里能用的 `gpt_both0.bin`。
+fn usable_sibling(source: &str) -> Option<String> {
+    let path = Path::new(source);
+    if source.starts_with("builtin:") || !path.is_file() {
+        return None;
+    }
+    let sibling = path.with_file_name(GPT_BOTH);
+    let data = (sibling != path && sibling.is_file()).then(|| read_limited(&sibling).ok())??;
+    parse_gpt_both(&data).ok().map(|_| sibling.display().to_string())
+}
+
+/// 读取分区表：内置、`gpt_both0.bin`、含有它的 zip，或官方线刷包目录。返回 (内容, 适用机型)。
+pub(crate) fn load(source: &str) -> Result<(Vec<u8>, Option<String>)> {
+    if let Some(name) = source.strip_prefix("builtin:") {
+        let (_, data) = BUILTIN.iter().find(|(n, _)| *n == name).ok_or_else(|| anyhow!("没有内置 {} 的官方分区表", name))?;
+        return Ok((data.to_vec(), Some(name.to_string())));
+    }
+    let path = Path::new(source);
+    if path.is_dir() {
+        let file = [path.join(GPT_BOTH), path.join("images").join(GPT_BOTH)]
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| anyhow!("这个文件夹里没有 {}（也没有 images/{}）", GPT_BOTH, GPT_BOTH))?;
+        return load(&file.display().to_string());
+    }
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        let file = std::fs::File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|_| anyhow!("这不是有效的 zip 压缩包"))?;
+        let member = |zip: &zip::ZipArchive<std::fs::File>, name: &str| {
+            zip.file_names().filter(|n| n.replace('\\', "/").rsplit('/').next() == Some(name)).min_by_key(|n| n.len()).map(String::from)
+        };
+        let read = |zip: &mut zip::ZipArchive<std::fs::File>, name: &str| -> Result<Vec<u8>> {
+            let entry = zip.by_name(name)?;
+            if entry.size() > MAX_GPT_BYTES {
+                bail!("{} 太大，不是分区表文件", name);
+            }
+            let mut buf = Vec::new();
+            entry.take(MAX_GPT_BYTES).read_to_end(&mut buf)?;
+            Ok(buf)
+        };
+        let gpt = member(&zip, GPT_BOTH).ok_or_else(|| anyhow!("压缩包里没有 {}", GPT_BOTH))?;
+        let data = read(&mut zip, &gpt)?;
+        let misc = member(&zip, "misc.txt").and_then(|n| read(&mut zip, &n).ok());
+        return Ok((data, misc.and_then(|m| device_in_misc(&String::from_utf8_lossy(&m)))));
+    }
+    // 官方包：images/gpt_both0.bin 的上一层有 misc.txt
+    let device = path
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .find_map(|dir| std::fs::read_to_string(dir.join("misc.txt")).ok())
+        .and_then(|t| device_in_misc(&t));
+    Ok((read_limited(path)?, device))
+}
+
+pub fn inspect(source: &str, codenames: &[String]) -> OfficialGptInfo {
+    let label = match source.strip_prefix("builtin:") {
+        Some(_) => "工具内置的官方分区表".to_string(),
+        None => Path::new(source).file_name().map_or_else(|| source.to_string(), |n| n.to_string_lossy().into_owned()),
+    };
+    let mut info = OfficialGptInfo {
+        source: source.to_string(), label, device: None, super_bytes: None, supported: false, problems: Vec::new(), warnings: Vec::new(),
+    };
+    let read = |source: &str| load(source).and_then(|(data, device)| Ok((parse_gpt_both(&data)?, device)));
+    let mut parsed = read(source);
+    if parsed.is_err() {
+        // 用户选错了同一套里的文件：直接换成对的，不让用户自己排查
+        if let Some(better) = usable_sibling(source) {
+            info.warnings.push(format!("你选的 {} 不能用来恢复，已自动改用同一文件夹里的 {}", info.label, GPT_BOTH));
+            info.label = GPT_BOTH.to_string();
+            parsed = read(&better);
+            info.source = better;
+        }
+    }
+    match parsed {
+        Ok((table, device)) => {
+            info.super_bytes = table.bytes_of("super");
+            match device.as_deref() {
+                Some(d) if !codenames.iter().any(|c| same_device(d, c)) => {
+                    info.problems.push(format!("这份分区表属于 {}，当前刷机包支持 {}", d, codenames.join(" / ")))
+                }
+                None => info.warnings.push("文件里没有写明机型，请确认它来自这台手机的官方线刷包。写入前工具会核对手机的分区布局".to_string()),
+                _ => {}
+            }
+            info.device = device;
+        }
+        Err(e) => {
+            info.problems.push(format!("{:#}", e));
+            if BUILTIN.iter().any(|(name, _)| codenames.iter().any(|c| c == name)) {
+                info.problems.push("也可以直接选列表里工具内置的那一份".to_string());
+            }
+        }
+    }
+    info.supported = info.problems.is_empty();
+    info
+}
+
+/// 不用用户找文件就能用的分区表：当前刷机包自带的，以及内置的。
+pub fn available(profile: &FlashProfile) -> Vec<OfficialGptInfo> {
+    let mut list = Vec::new();
+    let in_package = profile.images_dir.join(GPT_BOTH);
+    if in_package.is_file() {
+        let mut info = inspect(&in_package.display().to_string(), &profile.codenames);
+        info.label = "当前刷机包自带的分区表".to_string();
+        list.push(info);
+    }
+    list.extend(
+        BUILTIN
+            .iter()
+            .filter(|(name, _)| profile.codenames.iter().any(|c| c == name))
+            .map(|(name, _)| inspect(&format!("builtin:{}", name), &profile.codenames)),
+    );
+    list
+}
+
+fn partition_size(session: &DeviceSession, name: &str) -> Option<u64> {
+    session.getvar(&format!("partition-size:{}", name), true).ok().flatten().and_then(|v| parse_size(&v).ok()).filter(|v| *v > 0)
+}
+
+/// 磁盘尾部三个分区的大小；没有这个分区或读不到时为空。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailSizes {
+    pub sup: Option<u64>,
+    pub ext: Option<u64>,
+    pub userdata: Option<u64>,
+}
+
+impl TailSizes {
+    pub fn read(size_of: impl Fn(&str) -> Option<u64>) -> Self {
+        Self { sup: size_of("super"), ext: size_of("super_ext"), userdata: size_of("userdata") }
+    }
+
+    /// 三者之和，重新划分前后应当不变。
+    pub fn total(&self) -> Option<u64> {
+        Some(self.sup? + self.ext.unwrap_or(0) + self.userdata?)
+    }
+}
+
+/// 写入后核对尾部分区的大小。`total` 是写入前的总和，写入后应当不变。
+pub fn check_written(now: TailSizes, official: &GptTable, total: Option<u64>) -> Result<()> {
+    for (name, now, want) in [("super", now.sup, official.bytes_of("super")), ("super_ext", now.ext, official.bytes_of("super_ext"))] {
+        if now != want {
+            bail!("{} 为 {:?} 字节，应为 {:?} 字节", name, now, want);
+        }
+    }
+    let Some(userdata) = now.userdata.filter(|v| *v > 0) else {
+        bail!("userdata 大小为 0 或读不到，没有自动撑满剩余空间");
+    };
+    let fixed = now.sup.unwrap_or(0) + now.ext.unwrap_or(0);
+    if let Some(want) = total.map(|t| t.saturating_sub(fixed)) {
+        if userdata.abs_diff(want) > 64 << 20 {
+            bail!("userdata 为 {} 字节，应为约 {} 字节", userdata, want);
+        }
+    }
+    Ok(())
+}
+
+/// 在 Bootloader 下刷入官方分区表，不需要 Recovery，也不需要扩容前的备份。
+/// 完成后手机停在 Bootloader，必须接着完整刷入官方线刷包。
+pub fn restore(profile: &FlashProfile, session: &mut DeviceSession, source: &str) -> Result<RestoreOutcome> {
+    let mark = |session: &DeviceSession, current: usize| {
+        session.logger.emit("expand_progress", ExpandProgress { phase: "official", steps: STEPS, current, detail: None });
+    };
+    const UNTOUCHED: &str = "已停止，分区没有被修改。";
+
+    mark(session, 0);
+    let (data, device) = load(source)?;
+    let table = parse_gpt_both(&data)?;
+
+    mark(session, 1);
+    let chosen = session.serial.clone();
+    if chosen.is_none() && session.list_fastboot_serials()?.len() + session.list_adb_devices()?.len() > 1 {
+        bail!("同时连接了多台手机，请只保留要恢复的那一台。{}", UNTOUCHED);
+    }
+    session.select_device(chosen.as_deref())?;
+
+    mark(session, 2);
+    let product = model::confirm_model(session, &profile.codenames)?;
+    if let Some(d) = device.as_deref().filter(|d| !same_device(d, &product)) {
+        bail!("机型不匹配：这份分区表属于 {}，手机是 {}。{}", d, product, UNTOUCHED);
+    }
+    if session.getvar("is-userspace", true)?.is_some_and(|v| v.eq_ignore_ascii_case("yes")) {
+        session.run_fastboot(&["reboot", "bootloader"], Some("从 fastbootd 返回 bootloader"), false)?;
+        session.wait_for_mode(false, 90)?;
+    }
+    if session.getvar("unlocked", true)?.as_deref().and_then(crate::device::parse_unlocked) == Some(false) {
+        bail!("手机还没有解锁 Bootloader（device is locked），不能写入分区表。{}", UNTOUCHED);
+    }
+
+    mark(session, 3);
+    let (wrong, missing) = size_diff(&table, |name| partition_size(session, name));
+    if !wrong.is_empty() || !missing.is_empty() {
+        let list = |names: &[String]| names.join("、");
+        session.logger.write(&format!("布局核对未通过。大小不同：{}；手机上没有或读不到：{}", list(&wrong), list(&missing)));
+        return Ok(RestoreOutcome {
+            status: RestoreStatus::NeedsUpgrade,
+            message: format!("手机现在是另一版分区布局，有 {} 个分区的位置或大小不同。目前什么都没有写入。", wrong.len() + missing.len()),
+        });
+    }
+    let before = TailSizes::read(|name| partition_size(session, name));
+    let total = before.total();
+    if before.sup == table.bytes_of("super") && before.ext == table.bytes_of("super_ext") {
+        session.logger.write("手机的 super 已经是官方大小，没有写入分区表");
+        mark(session, STEPS.len());
+        return Ok(RestoreOutcome { status: RestoreStatus::Unchanged, message: "手机的 Super 已经是官方大小，分区和数据都没有改动。".to_string() });
+    }
+
+    mark(session, 4);
+    let dir = profile.work_dir.join("gpt-official");
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(GPT_BOTH);
+    std::fs::write(&file, &data)?;
+    let arg = file.display().to_string();
+    let written = session.run_fastboot(&["flash", "partition:0", &arg], Some("写入官方分区表 partition:0"), false);
+    let _ = std::fs::remove_dir_all(&dir);
+    written.map_err(|e| anyhow!("写入官方分区表失败。先不要重启或关机，保持连接后重试一次。\n{:#}", e))?;
+
+    mark(session, 5);
+    let check = |session: &DeviceSession| check_written(TailSizes::read(|name| partition_size(session, name)), &table, total);
+    if let Err(first) = check(session) {
+        // 有的 Bootloader 要重启后才会重新读取分区表
+        session.logger.write(&format!("分区大小还没有更新（{}），重启 Bootloader 后再核对", first));
+        session.run_fastboot(&["reboot", "bootloader"], Some("重启 bootloader 重新读取分区表"), false)?;
+        std::thread::sleep(Duration::from_secs(2));
+        session.wait_for_mode(false, 90)?;
+        check(session).map_err(|e| anyhow!("写入后核对没有通过：{}。\n不要重启进系统，保持在 Fastboot 画面后重试，或用扩容前的备份恢复。", e))?;
+    }
+    session.logger.write("官方分区表已写入，分区大小核对通过");
+
+    mark(session, 6);
+    // 分区位置变了，旧数据已经作废；擦除失败也不影响，接下来的完整线刷会再清一次
+    let ext = table.find("super_ext").map(|_| "super_ext");
+    for part in ext.into_iter().chain(["metadata", "userdata"]) {
+        session.run_fastboot(&["erase", part], Some(&format!("擦除 {}", part)), true)?;
+    }
+    mark(session, STEPS.len());
+    Ok(RestoreOutcome { status: RestoreStatus::Restored, message: "官方分区表已写入并核对通过，手机停在 Fastboot 画面。".to_string() })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) const HOUJI: &[u8] = include_bytes!("../resources/gpt/houji/gpt_both0.bin");
+    pub(crate) const HOUJI: &[u8] = BUILTIN[0].1;
 
     /// 小米 14 Pro 出厂布局（真机 sgdisk --print），与内置的 houji 新布局不同。
     pub(crate) const OLD_LAYOUT: &str = include_str!("../tests/fixtures/shennong-factory-sgdisk-print.txt");
@@ -247,15 +571,41 @@ pub(crate) mod tests {
     fn super_ext_between_super_and_userdata_is_accepted() {
         let table = parse_gpt_both(&with_super_ext()).unwrap();
         assert_eq!(table.bytes_of("super_ext"), Some(4 << 30));
-        // 其余分区一致、只是没有 super_ext 的手机：不算布局不同
+        // 其余分区一致、只是没有 super_ext 的手机：不算布局不同，可以直接写入
         let phone = parse_gpt_both(HOUJI).unwrap();
+        assert_eq!(size_diff(&table, |n| phone.bytes_of(n)), (vec![], vec![]));
         assert!(layout_diff(&phone.parts, &table.parts).is_empty());
+        // 写入后 super_ext 也要核对
+        let gib = 1u64 << 30;
+        let now = |ext| TailSizes { sup: Some(11 * gib), ext, userdata: Some(485 * gib) };
+        assert!(check_written(now(Some(4 * gib)), &table, Some(500 * gib)).is_ok());
+        assert!(check_written(now(None), &table, Some(500 * gib)).is_err());
     }
 
     #[test]
     fn overlapping_partitions_are_rejected() {
         let bad = edit_gpt(|e| put_entry(e, 34, "super_ext", 3000000, 3124735));
         assert!(parse_gpt_both(&bad).is_err());
+    }
+
+    #[test]
+    fn wrong_file_from_the_same_set_falls_back_to_gpt_both0() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = edit_gpt(|e| {
+            put_entry(e, 1, "xbl_a", 6, 7);
+            e[128..].fill(0);
+        });
+        let picked = dir.path().join("gpt_both1.bin");
+        std::fs::write(&picked, &other).unwrap();
+        let houji = vec!["houji".to_string()];
+        let alone = inspect(&picked.display().to_string(), &houji);
+        assert!(!alone.supported && alone.problems[0].contains("xbl_a"), "{:?}", alone.problems);
+        std::fs::write(dir.path().join(GPT_BOTH), HOUJI).unwrap();
+        std::fs::write(dir.path().join("gpt_main0.bin"), &HOUJI[..4096 * 6]).unwrap();
+        for name in ["gpt_both1.bin", "gpt_main0.bin"] {
+            let info = inspect(&dir.path().join(name).display().to_string(), &houji);
+            assert!(info.supported && info.source.ends_with(GPT_BOTH) && info.warnings[0].contains(name), "{:?}", info);
+        }
     }
 
     #[test]
@@ -288,6 +638,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn layout_must_match_before_writing() {
+        let table = parse_gpt_both(HOUJI).unwrap();
+        let sizes = |t: &GptTable, name: &str| t.bytes_of(name);
+        // 扩容只改 super / userdata，其余一致：允许
+        assert_eq!(size_diff(&table, |n| if n == "super" { Some(16 << 30) } else { sizes(&table, n) }), (vec![], vec![]));
+        // 旧布局的手机：没有 secinfo，countrycode 不分 a/b，mbnconfig 大小也不同
+        let (wrong, missing) = size_diff(&table, |n| match n {
+            "secinfo" | "countrycode_a" | "countrycode_b" => None,
+            "metadata" => Some(1),
+            _ => sizes(&table, n),
+        });
+        assert_eq!(wrong, vec!["metadata"]);
+        assert_eq!(missing, vec!["secinfo", "countrycode_a", "countrycode_b"]);
+    }
+
+    #[test]
     fn sgdisk_print_rows_and_diff() {
         let old = parse_sgdisk_print(OLD_LAYOUT);
         assert_eq!((old[31].number, old[31].name.as_str(), old[31].last), (32, "super", 2260479));
@@ -305,5 +671,41 @@ pub(crate) mod tests {
         // sgdisk --backup：保护 MBR、两个表头各占 512 字节，后面紧跟分区项
         let file = sgdisk_backup(HOUJI);
         assert_eq!(parse_sgdisk_backup(&file, 4096).unwrap().parts, parse_gpt_both(HOUJI).unwrap().parts);
+    }
+
+    #[test]
+    fn written_sizes_are_verified() {
+        let gib = 1u64 << 30;
+        let table = parse_gpt_both(HOUJI).unwrap();
+        let check = |sup: u64, data: u64| {
+            check_written(TailSizes { sup: Some(sup * gib), ext: None, userdata: Some(data * gib) }, &table, Some(500 * gib))
+        };
+        assert!(check(11, 489).is_ok());
+        assert!(check(16, 484).is_err());
+        assert!(check(11, 0).is_err());
+        assert!(check(11, 100).is_err());
+    }
+
+    #[test]
+    fn inspects_files_dirs_and_zips() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        std::fs::write(images.join(GPT_BOTH), HOUJI).unwrap();
+        std::fs::write(dir.path().join("misc.txt"), "device=houji_global\n").unwrap();
+        let houji = vec!["houji".to_string()];
+        let info = inspect(&dir.path().display().to_string(), &houji);
+        assert!(info.supported, "{:?}", info.problems);
+        assert_eq!(info.super_bytes, Some(11 << 30));
+        assert!(!inspect(&dir.path().display().to_string(), &["shennong".to_string()]).supported);
+
+        let zip_path = dir.path().join("houji_partition_new.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file(GPT_BOTH, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, HOUJI).unwrap();
+        zip.finish().unwrap();
+        let info = inspect(&zip_path.display().to_string(), &houji);
+        assert!(info.supported && info.device.is_none() && info.warnings.len() == 1);
+        assert!(!inspect(&dir.path().join("none.bin").display().to_string(), &houji).supported);
     }
 }

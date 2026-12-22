@@ -5,6 +5,7 @@ use tauri::{AppHandle, command};
 use crate::config::{load_profile, resolve_profile_path, FlashProfile};
 use crate::device::{DeviceSession, EnvReport};
 use crate::expand::{ExpandPlan, ExpandSession, RecoveryChoice, APPLY_STEPS, PLAN_STEPS, RESTORE_STEPS};
+use crate::gpt::{self, OfficialGptInfo};
 use crate::model;
 use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env, wipe_userdata, FlashResult, WipeOutcome};
 use crate::idflash::run_id_flash;
@@ -662,6 +663,47 @@ pub async fn restore_backup_cmd(
     .map_err(|e| e.to_string())?;
 
     Ok("官方分区表恢复成功".to_string())
+}
+
+/// 不需要用户找文件就能用的官方分区表：当前刷机包自带的和工具内置的。
+#[command]
+pub async fn official_gpt_list_cmd() -> Result<Vec<OfficialGptInfo>, String> {
+    let profile = get_active_profile(None, None)?;
+    Ok(gpt::available(&profile))
+}
+
+/// 检查用户选择的官方分区表（gpt_both0.bin、含有它的 zip，或官方线刷包目录）。
+#[command]
+pub async fn inspect_official_gpt_cmd(source: String) -> Result<OfficialGptInfo, String> {
+    let profile = get_active_profile(None, None)?;
+    tokio::task::spawn_blocking(move || gpt::inspect(&source, &profile.codenames))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 在 Fastboot 下刷入官方分区表（partition:0），用于没有扩容前备份的情况。
+#[command]
+pub async fn restore_official_gpt_cmd(
+    app: AppHandle,
+    chosen_serial: Option<String>,
+    source: String,
+    confirm_word: String,
+) -> Result<gpt::RestoreOutcome, String> {
+    if confirm_word.trim() != "RESTORE" {
+        return Err("请输入 RESTORE 确认恢复".to_string());
+    }
+    let profile = get_active_profile(None, None)?;
+    let mut logger = Logger::new(Some(app));
+    let _ = logger.start(&profile.logs_dir, "wrion-restore-gpt").map_err(|e| e.to_string())?;
+    let mut session = DeviceSession::new(profile.fastboot(), profile.adb(), logger, false);
+    session.serial = chosen_serial;
+    tokio::task::spawn_blocking(move || {
+        let _awake = KeepAwake::new();
+        gpt::restore(&profile, &mut session, &source)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{:#}", e))
 }
 
 #[command]

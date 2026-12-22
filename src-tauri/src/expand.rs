@@ -28,7 +28,7 @@ pub const APPLY_STEPS: &[&str] = &[
     "连接手机", "准备 Recovery", "进入 Recovery", "核对机型与权限", "准备分区工具", "读取分区表",
     "备份分区表", "清除数据", "重写分区表", "格式化 userdata",
 ];
-/// 恢复官方分区表的步骤。
+/// 用备份恢复官方分区表的步骤。
 pub const RESTORE_STEPS: &[&str] = &[
     "检查备份", "连接手机", "准备 Recovery", "进入 Recovery", "核对机型与权限", "准备分区工具",
     "核对分区布局", "写入官方分区表", "核对分区范围", "清除数据",
@@ -50,7 +50,7 @@ pub enum RecoveryChoice {
 /// 推送给前端的 `expand_progress` 事件。
 #[derive(Debug, Clone, Serialize)]
 pub struct ExpandProgress {
-    /// "plan" | "apply" | "restore"
+    /// "plan" | "apply" | "restore" | "official" | "id" | "root"
     pub phase: &'static str,
     pub steps: &'static [&'static str],
     /// 当前步骤序号（从 0 开始）；等于 steps.len() 表示全部完成。
