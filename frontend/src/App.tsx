@@ -469,6 +469,7 @@ export function App() {
       {error && !logsOpen && (
         <ErrorModal
           message={error}
+          touched={touched === 'flash'}
           onBack={() => { setError(null); setStep('plan'); }}
           onRetry={() => void start()}
           onViewLogs={() => setLogsOpen(true)}

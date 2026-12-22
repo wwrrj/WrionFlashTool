@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, RefreshCw, ShieldCheck, Smartphone, TriangleAlert, Usb } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, Loader2, RefreshCw, ShieldCheck, Smartphone, TriangleAlert, Usb } from 'lucide-react';
 import { PageFrame } from '../components/PageFrame';
 import { PhoneAside } from '../components/PhoneMirror';
+import { explainError } from '../lib/explain';
 import { modeLabel, shortSerial } from '../lib/format';
 import type { useDevices } from '../hooks/useDevices';
 import { useUsbDriver } from '../hooks/useUsbDriver';
@@ -62,6 +63,7 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
       {driver.error && <div className="callout danger"><TriangleAlert size={16} /><span className="pre">{driver.error}</span></div>}
     </>
   );
+  const checkAdvice = checkError && !checking ? explainError(checkError) : null;
 
   return (
     <PageFrame
@@ -78,7 +80,13 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
       </button>}
     >
       {leaveNote && !checking && <div className={`callout ${leaveNote.ok ? 'safe' : 'danger'}`}>{leaveNote.ok ? <CheckCircle2 size={16} /> : <TriangleAlert size={16} />}<span className="pre">{leaveNote.text}</span></div>}
-      {checkError && !checking && <div className="callout danger"><TriangleAlert size={16} /><span className="pre">{checkError}</span></div>}
+      {checkAdvice && (
+        <section className="card problem-card">
+          <div className="problem-head"><TriangleAlert size={18} /><div><strong>{checkAdvice.title}</strong><p>检查没有通过，手机没有被写入任何内容。</p></div></div>
+          <ol className="steps compact">{checkAdvice.steps.map((s) => <li key={s}>{s}</li>)}</ol>
+          <details className="tips"><summary><ChevronDown size={14} /> 技术详情</summary><pre className="error-text">{checkError}</pre></details>
+        </section>
+      )}
       {checking ? (
         <ol className="plain-steps">
           <li><b>手机可能会自动重启一次</b><span>开机状态的手机会切换到 FASTBOOT 画面，不需要你操作。</span></li>

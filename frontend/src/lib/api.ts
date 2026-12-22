@@ -93,6 +93,8 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
   };
   const log = (line: string) => emitPreview('log_line', line);
   let unit = 0;
+  // ?fail=early / late 模拟写入前、写入中失败
+  const failAt = previewQuery('fail');
   const activity = (text: string, percent?: number, extra: Partial<FlashActivityEvent> = {}) =>
     emitPreview<FlashActivityEvent>('flash_activity', { text, percent, waiting: false, unit, ...extra });
   /** 一段有字节进度的工作：按 rate（字节/秒）推进，每 150 毫秒上报一次。 */
@@ -140,6 +142,7 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
   stage(1);
   log('[检查] shennong · 防回滚 1 / 刷机包 1');
   await pause(700);
+  if (failAt === 'early') throw new Error('读取 product 失败：电脑找不到手机（fastboot getvar product）。\n请检查数据线是否松动。');
   // 固件和启动链：一串小分区，几十毫秒一个
   stage(2);
   const firmware = ['xbl', 'xbl_config', 'abl', 'tz', 'hyp', 'devcfg', 'aop', 'modem', 'bluetooth', 'dsp'];
@@ -150,6 +153,7 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
     await flashImage(`${part}_ab`, part === 'modem' ? 180e6 : 3e6, 2 + 7 * (i / firmware.length), 2 + 7 * ((i + 1) / firmware.length));
     await pause(60);
   }
+  if (failAt === 'late') throw new Error('刷入 boot 失败：电脑找不到手机（fastboot flash boot_ab）。\n请检查数据线是否松动。');
   stage(3);
   const bootChain: [string, number][] = [['boot', 100e6], ['init_boot', 8e6], ['vendor_boot', 96e6], ['dtbo', 24e6], ['vbmeta', 8192], ['vbmeta_system', 4096]];
   for (const [i, [part, bytes]] of bootChain.entries()) {
