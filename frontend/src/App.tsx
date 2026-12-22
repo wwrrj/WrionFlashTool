@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DriverPromptModal } from './components/DriverPromptModal';
 import { ErrorModal } from './components/ErrorModal';
+import { LockedModal } from './components/LockedModal';
 import { LogDrawer } from './components/LogDrawer';
 import { NoticeModal } from './components/NoticeModal';
 import { Sidebar } from './components/Sidebar';
@@ -63,6 +64,8 @@ export function App() {
   const [checkError, setCheckError] = useState<string | null>(null);
   /** 预检发现 super 容量不足时的报告，非空即弹出扩容提示。 */
   const [superShort, setSuperShort] = useState<EnvReport | null>(null);
+  /** 预检发现 Bootloader 没有解锁；值为检查通过后要继续的操作。 */
+  const [locked, setLocked] = useState<{ proceed: () => void } | null>(null);
   /** 最近一次通过的检查结果。有值说明手机正停在 Fastboot。 */
   const [report, setReport] = useState<EnvReport | null>(null);
   /** 启动时检查到的新版本，非空即弹出更新提示。 */
@@ -116,9 +119,10 @@ export function App() {
 
   /**
    * 读取机型、super 容量和防回滚版本，不写入任何内容。
-   * super 不足时弹出扩容提示并返回 null；防回滚不通过时抛出错误。
+   * super 不足或没有解锁时弹出说明并返回 null；防回滚不通过时抛出错误。
+   * onUnlockedAnyway：用户确定手机已解锁（误报）时继续的操作。
    */
-  const precheck = async (): Promise<EnvReport | null> => {
+  const precheck = async (ignoreLock: boolean, onUnlockedAnyway: () => void): Promise<EnvReport | null> => {
     addLog('>>> 检查手机：机型、Super 容量、防回滚…');
     const report = await api.diagnostics(devices.selectedSerial);
     if (!report.super_ready) {
@@ -129,16 +133,21 @@ export function App() {
     if (!report.anti_ok) {
       throw new Error(`防回滚检查未通过：手机的防回滚版本是 ${report.anti ?? '?'}，刷机包是 ${report.anti_package ?? '?'}。\n刷入防回滚版本更低的系统会导致手机无法开机，请换用更新的刷机包。`);
     }
+    if (report.unlocked === false && !ignoreLock) {
+      addLog('[检查未通过] 手机报告 Bootloader 未解锁');
+      setLocked({ proceed: onUnlockedAnyway });
+      return null;
+    }
     addLog(`[检查通过] ${report.product} · Super ${formatGiB(report.super_bytes)}`);
     return report;
   };
 
-  const checkDevice = async () => {
+  const checkDevice = async (ignoreLock = false) => {
     setChecking(true);
     setCheckError(null);
     setReport(null);
     try {
-      const next = await precheck();
+      const next = await precheck(ignoreLock, () => void checkDevice(true));
       if (next) {
         setReport(next);
         setStep('plan');
@@ -167,7 +176,8 @@ export function App() {
     setStep('run');
     try {
       // 刷入前再检查一次（手机可能已更换或重新连接），不通过就不会写入任何内容
-      if (!(await precheck())) {
+      // 解锁状态在“连接手机”里已经确认过（含用户确认的误报），这里不再拦
+      if (!(await precheck(true, () => undefined))) {
         setStep('plan');
         return;
       }
@@ -366,6 +376,7 @@ export function App() {
       )}
 
       {logsOpen && <LogDrawer logs={events.logs} onClose={() => setLogsOpen(false)} onClear={() => events.setLogs([])} onOpenFolder={openLogsFolder} />}
+      {locked && <LockedModal onCancel={() => setLocked(null)} onIgnore={() => { setLocked(null); locked.proceed(); }} />}
       {noticeOpen && profile && <NoticeModal profile={profile} onClose={() => setNoticeOpen(false)} />}
       {update && (
         <UpdateModal

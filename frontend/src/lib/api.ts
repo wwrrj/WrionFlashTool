@@ -361,9 +361,10 @@ export const api = {
     if (isTauri()) return invoke('run_diagnostics_cmd', { chosenSerial });
     await wait(600);
     // 预览时地址栏带 ?super=short 可模拟 super 容量不足
+    // ?unlocked=no / unknown 模拟未解锁、读不到解锁状态
     const short = new URLSearchParams(window.location.search).get('super') === 'short';
     const superBytes = short ? 8321499136 : 17179869184;
-    return { serial: 'preview', product: 'shennong', super_bytes: superBytes, super_required: 17179869184, super_ready: !short, is_userspace: false, anti_ok: true };
+    return { serial: 'preview', product: 'shennong', super_bytes: superBytes, super_required: 17179869184, super_ready: !short, is_userspace: false, anti_ok: true, unlocked: previewQuery('unlocked') === 'no' ? false : previewQuery('unlocked') === 'unknown' ? null : true };
   },
   runFlash: async (args: { chosenSerial: string | null; preserveData: boolean; confirmWord: string; reboot: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_flash_cmd', args);
