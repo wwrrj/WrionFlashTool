@@ -7,7 +7,6 @@ edition = "2021"
 
 [lib]
 name = "wrion_flash_tool_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,7 +36,21 @@ brotli-decompressor = "5"
 [dev-dependencies]
 tempfile = "3"
 
+# 发布版优先减小体积（编译会慢几分钟）
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# 解压和校验这些耗时的部分仍按速度优化
 [profile.release.package]
+zip.opt-level = 3
+flate2.opt-level = 3
+miniz_oxide.opt-level = 3
+crc32fast.opt-level = 3
+sha2.opt-level = 3
+brotli-decompressor.opt-level = 3
 # build.rs 用它压缩内置工具，不优化会非常慢
 brotli.opt-level = 3
 

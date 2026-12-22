@@ -87,7 +87,7 @@ cargo install tauri-cli --version '^2' --locked
 ./build.ps1
 ```
 
-脚本先构建前端，再编译 Tauri Release 程序，将主程序复制到 `dist/` 和仓库根目录，并输出实际文件名。发布构建内嵌前端、platform-tools 和 USB 驱动资源。
+脚本先构建前端，再编译 Tauri Release 程序，将主程序复制到 `dist/` 和仓库根目录，并输出实际文件名。发布构建内嵌前端、platform-tools、Root 修补工具和 USB 驱动；这些工具由 `build.rs` 压缩后放进程序，首次用到时才解压到本机缓存目录。发布版按体积优化，编译需要几分钟，日常开发用 `cargo tauri dev`。
 
 ### macOS
 
