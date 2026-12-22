@@ -135,7 +135,7 @@ async function simulateFlash(preserveData: boolean, reboot: boolean) {
       const base = from + span * (c - 1);
       const label = chunks > 1 ? `正在发送 ${target}（第 ${c}/${chunks} 块，${Math.round(size / 1048576)} MB）` : `正在发送 ${target}（${Math.max(1, Math.round(size / 1048576))} MB）`;
       activity(label, base);
-      await phase(label, 'send', size, 40e6, base, base + span * 0.6, chunk);
+      await phase(label, 'send', size, previewQuery('link') === 'slow' ? 2e6 : 40e6, base, base + span * 0.6, chunk);
       log(`Sending '${target}' ${chunks > 1 ? `${c}/${chunks} ` : ''}(${Math.round(size / 1024)} KB) OKAY`);
       const writing = `手机正在写入 ${target}${chunks > 1 ? `（第 ${c}/${chunks} 块）` : ''}`;
       const writeSecs = size / 110e6;

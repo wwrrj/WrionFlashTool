@@ -9,9 +9,10 @@ import { LogButton } from '../components/LogButton';
 import { StepTimeline } from '../components/StepTimeline';
 import { useBackgroundPrep } from '../hooks/useBackgroundPrep';
 import { useDetailRow } from '../hooks/useDetailRow';
+import { useSlowLink } from '../hooks/useSlowLink';
 import { useNow, useSteady } from '../hooks/useFlashEvents';
 import type { TimedActivity } from '../hooks/useFlashEvents';
-import { formatDuration } from '../lib/format';
+import { formatDuration, formatSpeed } from '../lib/format';
 import { isMac } from '../lib/platform';
 import { FLASH_STAGES } from '../wizard';
 import type { FlashStageEvent, FlashStepEvent } from '../types';
@@ -64,6 +65,7 @@ export function RunPage({ preparing, extraLabel, official, stage, step, percent,
 
   // 大分区的进度明细：展开、接续、收起的时机见 useDetailRow（它直接订阅后端事件，逐条判断）
   const detailRow = useDetailRow(running);
+  const slowLink = useSlowLink(running);
   // 收到过逐字节的发送进度，说明用的是改版 fastboot，进度会实时走，不需要“百分比不会变化”的提示
   const [sawSend, setSawSend] = useState(false);
   useEffect(() => {
@@ -139,6 +141,12 @@ export function RunPage({ preparing, extraLabel, official, stage, step, percent,
                 <button className="btn small" onClick={onInstallDriver}>安装 USB 驱动</button>
               </div>
             )}
+          </Reveal>
+          <Reveal open={slowLink !== null && !slowWait && !stalled} className="now-extra">
+            <div className="callout warn wait-help">
+              <Usb size={16} />
+              <span>传输很慢{slowLink ? `（${formatSpeed(slowLink)}，正常在 30 MB/s 左右）` : ''}，可能是数据线接触不良。<b>现在不要拔线也不要碰手机</b>，让它慢慢刷完；万一断开，换一根线再点重试。</span>
+            </div>
           </Reveal>
           <Reveal open={stalled} className="now-extra">
             <div className="callout info wait-help">

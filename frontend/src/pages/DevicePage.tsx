@@ -82,6 +82,9 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
       </button>}
     >
       {leaveNote && !checking && <div className={`callout ${leaveNote.ok ? 'safe' : 'danger'}`}>{leaveNote.ok ? <CheckCircle2 size={16} /> : <TriangleAlert size={16} />}<span className="pre">{leaveNote.text}</span></div>}
+      {devices.flapping && !checking && (
+        <div className="callout warn"><TriangleAlert size={16} /><span><b>手机和电脑的连接断断续续，多半是数据线接触不良。</b>换一根线或换一个 USB 口（不要用扩展坞），插紧后再继续。如果是你自己插拔的，不用管这条提示。</span></div>
+      )}
       {checkAdvice && (
         <section className="card problem-card">
           <div className="problem-head"><TriangleAlert size={18} /><div><strong>{checkAdvice.title}</strong><p>检查没有通过，手机没有被写入任何内容。</p></div></div>
