@@ -1,0 +1,117 @@
+# WrionFlashTool 刷机配置示例
+#
+# 用法：复制到刷机包的 META-INF/com/android/flash_profile.toml，再按自己的刷机包修改。
+# 机型、分区名和文件大小都只是示例，不能直接拿去刷机。
+# 字段说明见 docs/flash-profile.md。
+
+[package]
+name = "Example OS 1.0 for Xiaomi 14"   # 刷机包名称，显示在界面上
+author = "你的名字"                      # 必填
+qq_group = "123456789"                  # 必填，用户交流群
+build_date = "2026-12-22"               # 必填，YYYY-MM-DD
+
+[device]
+codenames = ["houji", "houjiin"]        # 必填，适用机型的代号
+display_name = "Xiaomi 14"
+notes = [
+  "刷入前请备份重要资料。",
+  "从其他系统换过来时，请选择“第一次装这个系统”。",
+]
+
+[requirements]
+minimum_super_bytes = 17179869184       # 必填，手机 super 分区至少要有多大（这里是 16 GiB）
+anti_version_file = "anti_version.txt"  # 可选，防回滚版本，相对 images 目录
+
+[paths]
+images = "images"
+super = "images/super"
+work = "work"                           # 临时目录，每次刷入都会清空，不要放任何文件
+
+# ---------- 固件：最先刷入 ----------
+
+[[stages.firmware]]
+action = "flash"
+partition = "modem_a"
+file = "firmware/modem.img"             # 相对 images 目录
+
+[[stages.firmware]]
+action = "flash"
+partition = "modem_b"
+file = "firmware/modem.img"
+
+# ---------- 启动相关：在系统分区之前刷入 ----------
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "init_boot_a"
+file = "boot/init_boot.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "init_boot_b"
+file = "boot/init_boot.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "vendor_boot_a"
+file = "boot/vendor_boot.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "vendor_boot_b"
+file = "boot/vendor_boot.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "vbmeta_a"
+file = "vbmeta/vbmeta.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "vbmeta_b"
+file = "vbmeta/vbmeta.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "recovery_a"
+file = "boot/recovery.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "recovery_b"
+file = "boot/recovery.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "boot_a"
+file = "boot/boot.img"
+
+[[stages.boot_chain]]
+action = "flash"
+partition = "boot_b"
+file = "boot/boot.img"
+
+# ---------- 动态分区：super 里的系统分区 ----------
+
+[dynamic]
+slot_suffix = "_a"
+wipe_super_image = "super_empty.img"    # 空 super 镜像，相对 images 目录
+
+# system 使用 images/super/system.new.dat 和 images/super/system.transfer.list
+[[dynamic.partitions]]
+name = "system"
+dat_bytes = 7551995904                  # 必须与 system.new.dat 的文件大小完全相同
+
+[[dynamic.partitions]]
+name = "vendor"
+dat_bytes = 470339584
+
+# product 使用原始镜像 images/super/product.img
+[[dynamic.partitions]]
+name = "product"
+format = "img"
+dat_bytes = 331046912                   # 必须与 product.img 的文件大小完全相同
+
+[options]
+set_active_slot = "a"
+flash_crc_lists = false                 # 包里没有 crclist.txt / sparsecrclist.txt 时必须写 false
