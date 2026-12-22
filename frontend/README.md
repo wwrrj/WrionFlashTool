@@ -20,6 +20,6 @@ pnpm --dir frontend build
 pnpm --dir frontend lint
 ```
 
-完整桌面构建使用仓库根目录的 `build.ps1`。依赖安装、桌面开发和后端测试见[项目首页](../README.md)。
+完整桌面构建使用仓库根目录的 `build.ps1`。依赖安装、桌面开发和后端测试见[开发说明](../docs/development.md)。
 
 新增页面或设备事件时，应同步核对前端类型、Tauri 命令参数和后端事件格式。
