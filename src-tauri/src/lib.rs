@@ -6,6 +6,7 @@ pub mod package;
 pub mod device;
 pub mod model;
 pub mod gpt;
+pub mod relayout;
 pub mod flash;
 pub mod rootflash;
 pub mod rootpatch;
@@ -53,6 +54,7 @@ pub fn run() {
             commands::official_gpt_list_cmd,
             commands::inspect_official_gpt_cmd,
             commands::restore_official_gpt_cmd,
+            commands::upgrade_official_gpt_cmd,
             commands::clean_work_dir_cmd,
             commands::open_folder_cmd,
             commands::save_backup_copy_cmd,

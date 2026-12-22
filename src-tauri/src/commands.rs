@@ -706,6 +706,33 @@ pub async fn restore_official_gpt_cmd(
     .map_err(|e| format!("{:#}", e))
 }
 
+/// 手机是另一版分区布局时，在 Recovery 里连数据一起升级到这份官方分区表。返回电脑上的备份目录。
+#[command]
+pub async fn upgrade_official_gpt_cmd(
+    app: AppHandle,
+    source: String,
+    confirm_word: String,
+    recovery: RecoveryChoice,
+) -> Result<String, String> {
+    if confirm_word.trim() != "UPGRADE" {
+        return Err("请输入 UPGRADE 确认升级".to_string());
+    }
+    let profile = get_active_profile(None, None)?;
+    let mut logger = Logger::new(Some(app));
+    let _ = logger.start(&profile.logs_dir, "wrion-layout-upgrade").map_err(|e| e.to_string())?;
+    let mut session = ExpandSession::for_layout(profile, logger).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _awake = KeepAwake::new();
+        session.begin("upgrade", crate::relayout::UPGRADE_STEPS);
+        let backup = session.upgrade_layout(&source, &recovery)?;
+        session.finish();
+        Ok::<_, anyhow::Error>(backup.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{:#}", e))
+}
+
 #[command]
 pub async fn clean_work_dir_cmd(
     rom_root: Option<String>,

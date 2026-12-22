@@ -462,6 +462,12 @@ export const api = {
     if (previewQuery('gpt') === 'same') return { status: 'unchanged', message: '手机的 Super 已经是官方大小，分区和数据都没有改动。' };
     return { status: 'restored', message: '官方分区表已写入并核对通过，手机停在 Fastboot 画面。' };
   },
+  /** 手机是另一版布局时，在 Recovery 里连数据一起升级。返回电脑上的备份目录。 */
+  upgradeOfficialGpt: async (source: string, confirmWord: string, recovery: RecoveryChoice): Promise<string> => {
+    if (isTauri()) return invoke('upgrade_official_gpt_cmd', { source, confirmWord, recovery });
+    await simulateExpand('upgrade', ['检查分区表文件', '连接手机', '准备 Recovery', '进入 Recovery', '核对机型与权限', '准备分区工具', '核对分区布局', '备份到电脑', '升级分区布局', '重启并核对', '清除数据']);
+    return 'D:\\Preview\\ROM\\backup\\shennong-layout-upgrade-20261222-150000';
+  },
   openFolder: (path: string): Promise<void> => invoke('open_folder_cmd', { path }),
   /** 在资源管理器中打开所在目录并选中该文件。 */
   revealPath: async (path: string): Promise<void> => {

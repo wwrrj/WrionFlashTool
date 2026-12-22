@@ -126,6 +126,31 @@ impl ExpandSession {
         })
     }
 
+    /// 只用于恢复官方分区表：官方线刷包没有扩容配置，这时用默认的磁盘和备份目录。
+    pub fn for_layout(mut profile: FlashProfile, logger: Logger) -> Result<Self> {
+        if profile.expansion.is_none() {
+            profile.expansion = Some(ExpansionConfig {
+                enabled: true,
+                codenames: profile.codenames.clone(),
+                target_bytes: 0,
+                disk: "/dev/block/sda".to_string(),
+                super_part: 0,
+                userdata_part: 0,
+                backup_dir: profile.rom_root.join("backup"),
+                sgdisk_dir: profile.rom_root.join("tools").join("sgdisk-arm64"),
+                remote_sgdisk_dir: "/tmp/wrion-sgdisk".to_string(),
+                confirm_word: "EXPAND".to_string(),
+                restore_confirm_word: "RESTORE".to_string(),
+            });
+        }
+        Self::new(profile, logger)
+    }
+
+    /// 手机是否就是（官方包里写的）这个机型。
+    pub(crate) fn is_device(&self, package_device: &str) -> bool {
+        self.identities.iter().any(|d| crate::gpt::same_device(package_device, d))
+    }
+
     /// 开始一个带进度的阶段，之后用 [`mark`](Self::mark) 推进。
     pub fn begin(&mut self, phase: &'static str, steps: &'static [&'static str]) {
         self.phase = Some((phase, steps));
@@ -134,7 +159,7 @@ impl ExpandSession {
     }
 
     /// 进入名为 `step` 的步骤；不属于当前阶段的步骤会被忽略。
-    fn mark(&self, step: &str) {
+    pub(crate) fn mark(&self, step: &str) {
         let Some((_, steps)) = self.phase else { return };
         if let Some(index) = steps.iter().position(|s| *s == step) {
             self.current.set(index);
@@ -143,7 +168,7 @@ impl ExpandSession {
     }
 
     /// 更新当前步骤的补充说明（不改变步骤）。
-    fn detail(&self, text: String) {
+    pub(crate) fn detail(&self, text: String) {
         self.emit_progress(Some(text));
     }
 
@@ -206,7 +231,7 @@ impl ExpandSession {
 
     /// 手机上可写的临时目录。2.3.1 起使用手机现有的第三方 Recovery，
     /// 不是每个 Recovery 的 /tmp 都存在且可写，依次尝试几个目录。
-    fn remote_tmp_dir(&self) -> String {
+    pub(crate) fn remote_tmp_dir(&self) -> String {
         for dir in ["/tmp", "/dev", "/data/local/tmp", "/sdcard"] {
             let probe = format!(
                 "mkdir -p {d} 2>/dev/null; echo x > {d}/.wrion-w 2>/dev/null && rm -f {d}/.wrion-w && echo WRITABLE",
@@ -226,7 +251,7 @@ impl ExpandSession {
     ///
     /// 有的 Recovery 的 adbd 不回传命令的退出码，sgdisk 失败时 `adb shell` 依然返回 0，
     /// 之后 pull 就会报找不到文件。这里直接检查文件；设备自带的 sgdisk 导不出来时换内置 sgdisk 再试。
-    fn export_gpt(&mut self, remote: &str, disk: &str) -> Result<()> {
+    pub(crate) fn export_gpt(&mut self, remote: &str, disk: &str) -> Result<()> {
         let mut last_output = String::new();
         for attempt in 0..2 {
             let _ = self.adb_shell(&format!("rm -f {}", remote), true);

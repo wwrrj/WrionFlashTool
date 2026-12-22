@@ -30,8 +30,9 @@ type RecoveryKind = RecoveryChoice['kind'];
 /**
  * 扩容：start → reading（读取方案）→ confirm → running → done
  * 恢复：start（选择备份或官方分区表）→ confirm → running → done
+ * 手机是另一版分区布局时：running → upgrade（说明并选 Recovery）→ upgrading → done
  */
-type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'done';
+type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'upgrade' | 'upgrading' | 'done';
 
 const gib = (bytes?: number | null) => (bytes ? `${(bytes / GIB).toFixed(2)} GiB` : '—');
 
@@ -50,6 +51,8 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
   const [result, setResult] = useState('');
   /** 恢复时手机本来就是官方大小，什么都没有写入。 */
   const [unchanged, setUnchanged] = useState(false);
+  /** 升级布局时在电脑上留下的备份目录。 */
+  const [upgradeBackup, setUpgradeBackup] = useState<string | null>(null);
   /** 扩容备份已另存的副本；为空时强制弹窗，不能继续。 */
   const [copies, setCopies] = useState<string[]>([]);
   const [backupAcked, setBackupAcked] = useState(false);
@@ -65,7 +68,7 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
   const [gpt, setGpt] = useState<OfficialGptInfo | null>(null);
   const way: RestoreWay = !config ? 'official' : pickedWay ?? (backups.some((b) => b.supported) ? 'backup' : 'official');
 
-  const busy = stage === 'reading' || stage === 'running';
+  const busy = stage === 'reading' || stage === 'running' || stage === 'upgrading';
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 
   const expandWord = config?.confirm_word || 'EXPAND';
@@ -131,11 +134,18 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
   const restore = () => runTask('running', 'confirm', async () => {
     let message: string;
     setUnchanged(false);
+    setUpgradeBackup(null);
     if (way === 'official') {
       if (!gpt) return;
       const outcome = await api.restoreOfficialGpt(serial, gpt.source, word);
       message = outcome.message;
-      if (outcome.status === 'needs_upgrade') throw new Error(`${message}\n工具不会写入这份分区表，请换用和手机同一版布局的官方包。`);
+      if (outcome.status === 'needs_upgrade') {
+        onLog(`[分区布局] ${message}`);
+        setResult(message);
+        setWord('');
+        setStage('upgrade');
+        return;
+      }
       setUnchanged(outcome.status === 'unchanged');
     } else {
       if (!selected || !recovery) return;
@@ -143,6 +153,15 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
     }
     onLog(`[分区表还原成功] ${message}`);
     setResult(message);
+    setStage('done');
+  });
+
+  const upgradeLayout = () => runTask('upgrading', 'upgrade', async () => {
+    if (!gpt || !recovery) return;
+    const backup = await api.upgradeOfficialGpt(gpt.source, word, recovery);
+    onLog(`[分区布局已升级] 原来的分区表和数据备份在 ${backup}`);
+    setUpgradeBackup(backup);
+    setResult('分区布局已升级到官方新版并核对通过，手机停在 Fastboot 画面。');
     setStage('done');
   });
 
@@ -214,7 +233,7 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
 
   // ---------- 执行中：实时进度 ----------
   if (busy) {
-    const title = stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
+    const title = stage === 'upgrading' ? '正在升级分区布局' : stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
     const description = stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : stage === 'running' && way === 'official' && tab === 'restore' ? '全程在 Fastboot 画面进行，通常不到一分钟。' : '整个过程需要几分钟，期间手机会多次重启。';
     return <ToolProgress title={title} description={description} progress={progress} logs={logs} onShowLogs={onShowLogs} />;
   }
@@ -247,7 +266,7 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
       </PageFrame>
     ) : (
       <PageFrame
-        title={unchanged ? '不需要恢复' : '官方分区表已恢复'}
+        title={unchanged ? '不需要恢复' : upgradeBackup ? '分区布局已升级' : '官方分区表已恢复'}
         description={result}
         primary={profile.kind === 'official' && !unchanged
           ? <button className="btn primary large" onClick={() => onExit(true)}>继续刷入官方包 <ArrowRight size={17} /></button>
@@ -256,6 +275,42 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
         {unchanged
           ? <div className="callout info"><CheckCircle2 size={16} /><span>手机停在 Fastboot 画面，长按电源键约 10 秒就能重启回原来的系统。</span></div>
           : <div className="callout warn strong"><TriangleAlert size={17} /><span><b>现在手机里没有能启动的系统，先别重启。</b>{profile.kind === 'official' ? '点“继续刷入官方包”，选择会清空手机的完整线刷。' : '请换成官方线刷包，完整刷入一次后再开机。'}</span></div>}
+        {upgradeBackup && (
+          <section className="card result-card">
+            <CheckCircle2 size={30} className="ok" />
+            <div><strong>升级前的分区表和数据备份（请保留）</strong><code className="mono guard-path">{upgradeBackup}</code></div>
+          </section>
+        )}
+      </PageFrame>
+    );
+  }
+
+  // ---------- 升级分区布局 ----------
+  if (stage === 'upgrade' && gpt) {
+    return (
+      <PageFrame
+        title="还需要升级分区布局"
+        description={result}
+        secondary={<button className="btn" onClick={() => { setStage('start'); setError(null); }}><ArrowLeft size={15} /> 先不升级</button>}
+        hint={needImage}
+        primary={<button className="btn danger large" disabled={!recovery || word.trim() !== 'UPGRADE'} onClick={() => void upgradeLayout()}>升级到新版布局</button>}
+      >
+        <div className="callout info"><CheckCircle2 size={16} /><span>这是正常情况：小米给同一款手机出过新旧两版分区表，新版可能多出 <code>super_ext</code> 等分区。手机现在是旧版，直接刷会让一些分区错位，所以换一种方式来做。</span></div>
+        <section className="card">
+          <div className="card-title">工具会这样做</div>
+          <ol className="steps compact">
+            <li>进入 Recovery，把要换位置的分区（包括可能记录解锁状态的 <code>devinfo</code>）备份到电脑</li>
+            <li>在手机上写入新分区表，把这些数据搬到新位置，再逐个读回校验</li>
+            <li>中途任何一步失败，自动退回原来的分区表和数据</li>
+          </ol>
+        </section>
+        {recoveryCard}
+        <section className="card danger-card">
+          <div className="card-title"><TriangleAlert size={18} /> 这一步会重写分区表，并清空手机数据</div>
+          <p className="muted">进行时不要拔线、不要按手机上的键。完成后必须接着刷入官方完整线刷包。确认后在下方输入 <code>UPGRADE</code>。</p>
+          <input className="input mono big" value={word} onChange={(e) => setWord(e.target.value)} placeholder="输入 UPGRADE" />
+        </section>
+        {errorBox}
       </PageFrame>
     );
   }
@@ -340,7 +395,7 @@ export function ExpandPage({ profile, serial, logs, onShowLogs, onLog, onBusyCha
             </dl>
           )}
         </section>
-        {official && <div className="callout info"><CheckCircle2 size={16} /><span>写入前会逐个核对手机的分区大小。对不上就停下，不会写入。</span></div>}
+        {official && <div className="callout info"><CheckCircle2 size={16} /><span>写入前会逐个核对手机的分区大小。如果手机还是旧版布局，工具会先停下问你要不要升级，不会直接写入。</span></div>}
         <section className="card danger-card">
           <div className="card-title"><TriangleAlert size={18} /> 恢复后必须接着刷入官方完整线刷包</div>
           <p className="muted">恢复会清空手机数据，刷完官方包之前不能开机。确认后在下方输入 <code>{restoreWord}</code>。</p>

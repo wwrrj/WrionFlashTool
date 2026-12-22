@@ -5,7 +5,7 @@
 //! 同一机型的官方分区表也有新旧几种布局（例如 devinfo 在旧布局的扇区 8192、新布局的 32768）。
 //! 直接把另一种布局刷进去，devinfo 等分区会错位，可能丢失解锁状态。因此写入前先核对：
 //! - super 之前的分区都一致，只是尾部（super / super_ext / userdata）不同：直接在 Fastboot 下写入；
-//! - 前面的分区也变了：返回 `needs_upgrade`，什么都不写入。
+//! - 前面的分区也变了：返回 `needs_upgrade`，改由 [`crate::relayout`] 在 Recovery 里连数据一起搬过去。
 
 use std::io::Read;
 use std::path::Path;
@@ -25,6 +25,9 @@ const SIGNATURE: &[u8] = b"EFI PART";
 const MAX_GPT_BYTES: u64 = 1 << 20;
 /// 磁盘尾部、恢复时会重新划分的分区。新版官方分区表多了 super_ext，旧布局的手机上没有它。
 const TAIL: [&str; 3] = ["super", "super_ext", "userdata"];
+/// 内容不需要保留的分区：预留空间、日志、崩溃转储，以及恢复后本来就要清除的数据。
+const DISPOSABLE: [&str; 9] = ["rawdump", "logfs", "oops", "mtdblk", "blackbox", "mem", "metadata", "cache", "charger"];
+
 /// 是否属于会重新划分的尾部。super_ext 只有排在 super 之后才算。
 fn is_tail(part: &GptPart, super_first: u64) -> bool {
     TAIL.contains(&part.name.as_str()) && part.first >= super_first
@@ -32,6 +35,10 @@ fn is_tail(part: &GptPart, super_first: u64) -> bool {
 
 fn super_first(parts: &[GptPart]) -> u64 {
     parts.iter().find(|p| p.name == "super").map_or(u64::MAX, |p| p.first)
+}
+
+fn is_disposable(name: &str) -> bool {
+    DISPOSABLE.contains(&name) || name.strip_prefix("bk").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// 内置的官方分区表：(机型代号, gpt_both0.bin)。
@@ -244,7 +251,7 @@ pub enum RestoreStatus {
     Restored,
     /// 手机本来就是官方大小，什么都没有写入
     Unchanged,
-    /// 手机是另一版布局，什么都没有写入
+    /// 手机是另一版布局，什么都没有写入；要用 [`crate::relayout`] 连数据一起升级
     NeedsUpgrade,
 }
 
@@ -510,6 +517,100 @@ pub fn restore(profile: &FlashProfile, session: &mut DeviceSession, source: &str
     Ok(RestoreOutcome { status: RestoreStatus::Restored, message: "官方分区表已写入并核对通过，手机停在 Fastboot 画面。".to_string() })
 }
 
+/// 换布局时要连数据一起搬的一个分区（单位：扇区）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    pub name: String,
+    pub from: u64,
+    pub to: u64,
+    pub sectors: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayoutPlan {
+    pub moves: Vec<Move>,
+    /// 新布局里新增的分区 (名称, 起始, 扇区数)：清零，不留下旧分区的残余内容
+    pub blank: Vec<(String, u64, u64)>,
+}
+
+/// 比较手机现有布局和官方表，得出哪些分区要搬。手机上有内容、官方表却放不下的，一律拒绝。
+pub fn plan_layout(phone: &[GptPart], official: &GptTable) -> Result<LayoutPlan> {
+    let head = |parts: &[GptPart]| -> Vec<GptPart> {
+        let start = super_first(parts);
+        parts.iter().filter(|p| !is_tail(p, start)).cloned().collect()
+    };
+    let (old, new) = (head(phone), head(&official.parts));
+    if !["super", "userdata"].iter().all(|n| phone.iter().any(|p| p.name == *n)) {
+        bail!("手机现在的分区表不完整（缺少 super 或 userdata），不能自动升级布局");
+    }
+    for list in [&old, &new] {
+        let mut names: Vec<_> = list.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        if names.windows(2).any(|w| w[0] == w[1]) {
+            bail!("分区表里有重名的分区，不能自动升级布局");
+        }
+    }
+    let mut plan = LayoutPlan::default();
+    // 旧分区原地拆成 _a / _b（例如 countrycode）：内容还在原位，不用搬，也不能清零
+    let mut kept: Vec<&GptPart> = Vec::new();
+    for part in old.iter().filter(|p| !is_disposable(&p.name)) {
+        match new.iter().find(|n| n.name == part.name) {
+            Some(target) if target.sectors() < part.sectors() => {
+                bail!("新布局里的 {} 比手机现在的小，内容放不下。这份分区表可能比手机的更旧，请换用更新的官方包", part.name)
+            }
+            Some(target) if target.first == part.first => kept.push(part),
+            Some(target) => plan.moves.push(Move { name: part.name.clone(), from: part.first, to: target.first, sectors: part.sectors() }),
+            None if new.iter().any(|n| n.name == format!("{}_a", part.name) && n.first == part.first) => kept.push(part),
+            None => bail!("手机上的 {} 在这份分区表里没有。这份分区表可能比手机的更旧，请换用更新的官方包", part.name),
+        }
+    }
+    for part in new.iter().filter(|p| p.sectors() > 0 && !is_disposable(&p.name)) {
+        let known = old.iter().any(|o| o.name == part.name);
+        if !known && !kept.iter().any(|k| part.first <= k.last && k.first <= part.last) {
+            plan.blank.push((part.name.clone(), part.first, part.sectors()));
+        }
+    }
+    Ok(plan)
+}
+
+/// 用官方表的分区项替换手机 `sgdisk --backup` 文件里的分区项，userdata 撑满到最后可用扇区。
+/// 表头（磁盘 GUID、可用范围、备份表位置）保留手机自己的，得到的文件交给 `sgdisk --load-backup`。
+pub fn rebuild_backup(phone_backup: &[u8], gpt_both: &[u8]) -> Result<Vec<u8>> {
+    let official = parse_gpt_both(gpt_both)?;
+    let main = read_header(phone_backup, 512)?;
+    read_header(phone_backup, 1024)?;
+    read_entries(phone_backup, 1536, &main)?;
+    let (first_usable, last_usable) = (u64_at(phone_backup, 512 + 40), u64_at(phone_backup, 512 + 48));
+    if official.parts.iter().any(|p| p.first < first_usable || p.number as usize > main.count) {
+        bail!("官方分区表超出手机磁盘的可用范围");
+    }
+    let userdata = official.find("userdata").ok_or_else(|| anyhow!("官方分区表没有 userdata"))?;
+    // 至少给 userdata 留 8 GiB，防止把大容量机型的表写到放不下的磁盘上
+    if userdata.first + (8 << 30) / official.sector_bytes > last_usable {
+        bail!("手机的存储空间放不下这份官方分区表");
+    }
+    let mut out = phone_backup.to_vec();
+    let entries = &mut out[1536..1536 + main.count * 128];
+    entries.fill(0);
+    let source = official.sector_bytes as usize * 2;
+    for part in &official.parts {
+        let at = (part.number as usize - 1) * 128;
+        entries[at..at + 128].copy_from_slice(&gpt_both[source + at..source + at + 128]);
+    }
+    let at = (userdata.number as usize - 1) * 128 + 40;
+    entries[at..at + 8].copy_from_slice(&last_usable.to_le_bytes());
+    let entries_crc = crc32(entries);
+    for at in [512, 1024] {
+        let size = u32_at(&out, at + 12) as usize;
+        out[at + 88..at + 92].copy_from_slice(&entries_crc.to_le_bytes());
+        out[at + 16..at + 20].fill(0);
+        let crc = crc32(&out[at..at + size]);
+        out[at + 16..at + 20].copy_from_slice(&crc.to_le_bytes());
+    }
+    parse_sgdisk_backup(&out, official.sector_bytes)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -574,6 +675,7 @@ pub(crate) mod tests {
         // 其余分区一致、只是没有 super_ext 的手机：不算布局不同，可以直接写入
         let phone = parse_gpt_both(HOUJI).unwrap();
         assert_eq!(size_diff(&table, |n| phone.bytes_of(n)), (vec![], vec![]));
+        assert_eq!(plan_layout(&phone.parts, &table).unwrap(), LayoutPlan::default());
         assert!(layout_diff(&phone.parts, &table.parts).is_empty());
         // 写入后 super_ext 也要核对
         let gib = 1u64 << 30;
@@ -586,6 +688,45 @@ pub(crate) mod tests {
     fn overlapping_partitions_are_rejected() {
         let bad = edit_gpt(|e| put_entry(e, 34, "super_ext", 3000000, 3124735));
         assert!(parse_gpt_both(&bad).is_err());
+    }
+
+    #[test]
+    fn old_layout_upgrade_moves_devinfo() {
+        let old = parse_sgdisk_print(OLD_LAYOUT);
+        assert_eq!(old.len(), 33);
+        let table = parse_gpt_both(HOUJI).unwrap();
+        let plan = plan_layout(&old, &table).unwrap();
+        let moved: Vec<_> = plan.moves.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(moved, ["devinfo", "vbmeta_system_a", "vbmeta_system_b", "opconfig", "mbnconfig", "rescue", "vm-bootsys_a", "vm-bootsys_b", "vm-persist"]);
+        assert_eq!(plan.moves[0], Move { name: "devinfo".into(), from: 8192, to: 32768, sectors: 2 });
+        // countrycode 原地拆成 a/b，内容不能清掉；secinfo 是新增的
+        assert_eq!(plan.blank, vec![("secinfo".to_string(), 32, 32)]);
+        // 目标范围互不重叠，且都在新 super 之前
+        let mut ranges: Vec<_> = plan.moves.iter().map(|m| (m.to, m.to + m.sectors)).collect();
+        ranges.sort_unstable();
+        assert!(ranges.windows(2).all(|w| w[0].1 <= w[1].0) && ranges.last().unwrap().1 <= 241152);
+        // 反过来（新布局的手机选了更旧的表）会丢 secinfo 等，拒绝
+        let older = GptTable { sector_bytes: 4096, parts: old };
+        assert!(plan_layout(&table.parts, &older).unwrap_err().to_string().contains("更旧"));
+    }
+
+    #[test]
+    fn rebuilt_backup_fills_userdata_and_keeps_headers() {
+        let mut phone = sgdisk_backup(HOUJI);
+        let last = 128626682u64;
+        for at in [512, 1024] {
+            phone[at + 48..at + 56].copy_from_slice(&last.to_le_bytes());
+            phone[at + 16..at + 20].fill(0);
+            let crc = crc32(&phone[at..at + 92]);
+            phone[at + 16..at + 20].copy_from_slice(&crc.to_le_bytes());
+        }
+        let out = rebuild_backup(&phone, &with_super_ext()).unwrap();
+        assert_eq!(out.len(), phone.len());
+        assert_eq!(out[512 + 56..512 + 72], phone[512 + 56..512 + 72], "磁盘 GUID 不变");
+        let table = parse_sgdisk_backup(&out, 4096).unwrap();
+        assert_eq!(table.find("userdata").unwrap().last, last);
+        assert_eq!(table.bytes_of("super_ext"), Some(4 << 30));
+        assert!(rebuild_backup(&phone[..1000], HOUJI).is_err());
     }
 
     #[test]

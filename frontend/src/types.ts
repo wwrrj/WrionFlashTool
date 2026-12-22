@@ -278,7 +278,7 @@ export interface GptRestoreOutcome {
 }
 
 export interface ExpandProgressEvent {
-  phase: 'plan' | 'apply' | 'restore' | 'official' | 'id' | 'root';
+  phase: 'plan' | 'apply' | 'restore' | 'official' | 'upgrade' | 'id' | 'root';
   steps: string[];
   /** 当前步骤序号（从 0 开始）；等于 steps.length 表示全部完成。 */
   current: number;
