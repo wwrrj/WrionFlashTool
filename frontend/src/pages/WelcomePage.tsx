@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, Check, ChevronDown } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, LifeBuoy } from 'lucide-react';
 
 /** 只让用户确认工具查不到的事；机型、解锁状态等由工具连接手机后检查。 */
 const CHECKS = [
@@ -17,7 +17,7 @@ const CHECKS = [
 
 const TOOL_CHECKS = ['刷机包是不是给这台手机的', '手机有没有解锁 Bootloader（启动锁）', '手机的系统分区够不够大', '刷机包版本会不会太旧'];
 
-export function WelcomePage({ onAgree }: { onAgree: () => void }) {
+export function WelcomePage({ onAgree, onShowGuide }: { onAgree: () => void; onShowGuide: () => void }) {
   const [checked, setChecked] = useState<boolean[]>(CHECKS.map(() => false));
   const all = checked.every(Boolean);
 
@@ -40,6 +40,7 @@ export function WelcomePage({ onAgree }: { onAgree: () => void }) {
           </div>
           <div className="welcome-actions">
             <button className="btn primary large" disabled={!all} onClick={onAgree}>准备好了，开始 <ArrowRight size={17} /></button>
+            <button className="link-btn" onClick={onShowGuide}><LifeBuoy size={14} /> 会变砖吗？先看新手帮助</button>
           </div>
         </div>
         <aside className="welcome-side">

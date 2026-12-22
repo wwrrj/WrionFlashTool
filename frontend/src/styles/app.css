@@ -377,6 +377,19 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 .confirm-wipe { display: grid; grid-template-columns: minmax(0, 1fr) 168px; align-items: center; gap: 16px; padding: 14px 16px; border-radius: var(--r-lg); color: #7f1d1d; background: var(--danger-soft); font-size: 13px; line-height: 1.7; }
 .confirm-wipe b { display: block; font-size: 14px; }
 
+/* ============ 新手帮助 ============ */
+
+.faq details { border-bottom: 1px solid var(--line-soft); }
+.faq summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; color: var(--ink); font-weight: 600; cursor: pointer; list-style: none; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary svg { flex: none; color: var(--muted); transition: transform .15s; }
+.faq details[open] summary svg { transform: rotate(180deg); }
+.faq p { padding: 0 24px 14px 0; font-size: 13px; line-height: 1.75; }
+.guide-sub { margin-top: 6px; color: var(--ink); font-size: 14px; }
+.terms { display: grid; gap: 8px; font-size: 13px; }
+.terms > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
+.terms dt { color: var(--ink); font-weight: 600; }
+
 /* ============ 窄窗口 ============ */
 
 @media (max-width: 940px) {

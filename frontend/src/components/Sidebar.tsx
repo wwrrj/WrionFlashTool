@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { BookOpen, Check, ChevronDown, Copy, Loader2, ScrollText } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, Copy, LifeBuoy, Loader2, ScrollText } from 'lucide-react';
 import { storage } from '../lib/storage';
 import { WIZARD_STEPS } from '../wizard';
 import type { Step } from '../wizard';
@@ -32,6 +32,7 @@ interface SidebarProps {
   leaving: boolean;
   onNavigate: (step: Step) => void;
   onShowLogs: () => void;
+  onShowGuide: () => void;
   onShowNotice?: () => void;
   qqGroup?: string;
   /** 正在使用独立工具；此时 step 是进入工具前所在的步骤。 */
@@ -39,7 +40,7 @@ interface SidebarProps {
   tools: SidebarTool[];
 }
 
-export function Sidebar({ step, values, locked, safety, onLeave, leaving, onNavigate, onShowLogs, onShowNotice, qqGroup, toolActive, tools }: SidebarProps) {
+export function Sidebar({ step, values, locked, safety, onLeave, leaving, onNavigate, onShowLogs, onShowGuide, onShowNotice, qqGroup, toolActive, tools }: SidebarProps) {
   const [copied, setCopied] = useState(false);
   // 新手用不到这些工具，默认收起；展开过就记住
   const [toolsOpen, setToolsOpen] = useState(() => storage.toolsOpen());
@@ -111,6 +112,7 @@ export function Sidebar({ step, values, locked, safety, onLeave, leaving, onNavi
 
       <div className="rail-foot">
         <div className="rail-actions">
+          <button onClick={onShowGuide}><LifeBuoy size={14} /> 帮助</button>
           {onShowNotice && <button onClick={onShowNotice} title="刷机包作者写的说明"><BookOpen size={14} /> 须知</button>}
           <button onClick={onShowLogs}><ScrollText size={14} /> 日志</button>
         </div>

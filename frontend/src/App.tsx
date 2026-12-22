@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DriverPromptModal } from './components/DriverPromptModal';
 import { ErrorModal } from './components/ErrorModal';
+import { GuideModal } from './components/GuideModal';
 import { LockedModal } from './components/LockedModal';
 import { LogDrawer } from './components/LogDrawer';
 import { NoticeModal } from './components/NoticeModal';
@@ -57,6 +58,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   /** 进入扩容工具前所在的步骤，退出工具时回到这里。 */
   const [returnStep, setReturnStep] = useState<Step>('device');
   /** 工具页（扩容 / 刷入 ID / 读取主板 ID）正在执行，期间锁定导航。 */
@@ -387,7 +389,7 @@ export function App() {
     <div className="app">
       <Titlebar busy={busy} />
 
-      {step === 'welcome' ? <WelcomePage onAgree={agree} /> : (
+      {step === 'welcome' ? <WelcomePage onAgree={agree} onShowGuide={() => setGuideOpen(true)} /> : (
       <div className="shell">
       <Sidebar
         step={inTool ? returnStep : step}
@@ -400,6 +402,7 @@ export function App() {
         leaving={leaving}
         onNavigate={setStep}
         onShowLogs={showLogs}
+        onShowGuide={() => setGuideOpen(true)}
         onShowNotice={profile ? () => setNoticeOpen(true) : undefined}
         qqGroup={profile?.qq_group}
       />
@@ -444,6 +447,7 @@ export function App() {
       )}
 
       {logsOpen && <LogDrawer logs={events.logs} onClose={() => setLogsOpen(false)} onClear={() => events.setLogs([])} onOpenFolder={openLogsFolder} />}
+      {guideOpen && <GuideModal onClose={() => setGuideOpen(false)} />}
       {locked && <LockedModal onCancel={() => setLocked(null)} onIgnore={() => { setLocked(null); locked.proceed(); }} />}
       {noticeOpen && profile && <NoticeModal profile={profile} onClose={() => setNoticeOpen(false)} />}
       {update && (
