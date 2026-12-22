@@ -5,7 +5,7 @@ import { isMac } from './platform';
 import type {
   FlashPrepareEvent,
   BackupInfo, BoardIdFix, DetailKind, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
-  FlashStageEvent, GptRestoreOutcome, OfficialGptInfo, PackageInfo, RecoveryChoice, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
+  FlashStageEvent, GptRestoreOutcome, LinkReport, OfficialGptInfo, PackageInfo, RecoveryChoice, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
 } from '../types';
 
 export const isTauri = () =>
@@ -44,6 +44,14 @@ const previewBackups: BackupInfo[] = [
   { path: 'D:\\Preview\\ROM\\backup\\shennong-super-expand-20260920-101500.zip', file_name: 'shennong-super-expand-20260920-101500.zip', kind: 'zip', device: 'shennong', disk: '/dev/block/sda', created: '2026-09-20 10:15', super_old_bytes: 10737418240, super_new_bytes: 17179869184, supported: true, problems: [], warnings: [] },
   { path: 'D:\\Downloads\\houji-super-expand-20260901-090000.zip', file_name: 'houji-super-expand-20260901-090000.zip', kind: 'zip', device: 'houji', disk: '/dev/block/sda', created: '2026-09-01 09:00', super_old_bytes: 10737418240, super_new_bytes: 17179869184, supported: false, problems: ['备份来自 houji，当前刷机包支持 shennong'], warnings: [] },
 ];
+
+const previewLink = (): LinkReport => {
+  switch (previewQuery('link')) {
+    case 'slow': return { level: 'slow', mb_per_s: 1.2, message: '数据线传输很慢（1.2 MB/s，正常在 30 MB/s 左右），可能接触不良。建议换一根线或换一个 USB 口（不要用扩展坞）。' };
+    case 'broken': return { level: 'unstable', mb_per_s: null, message: '数据线连接不稳定：试传数据时中途断开了。' };
+    default: return { level: 'good', mb_per_s: 36, message: '数据线正常（36 MB/s）' };
+  }
+};
 
 const previewGpt: OfficialGptInfo[] = [
   { source: 'D:\\Preview\\ROM\\images\\gpt_both0.bin', label: '当前刷机包自带的分区表', device: 'shennong', super_bytes: 11811160064, supported: true, problems: [], warnings: [] },
@@ -366,6 +374,7 @@ export const api = {
   destFreeSpace: (dest: string): Promise<number | null> =>
     isTauri() ? invoke('dest_free_space_cmd', { dest }) : Promise.resolve(null),
 
+  /** 预览时地址栏带 ?link=slow / broken 模拟数据线很慢、试传断开 */
   diagnostics: async (chosenSerial: string | null): Promise<EnvReport> => {
     if (isTauri()) return invoke('run_diagnostics_cmd', { chosenSerial });
     await wait(600);
@@ -373,7 +382,7 @@ export const api = {
     // ?unlocked=no / unknown 模拟未解锁、读不到解锁状态
     const short = new URLSearchParams(window.location.search).get('super') === 'short';
     const superBytes = short ? 8321499136 : 17179869184;
-    return { serial: 'preview', product: 'shennong', super_bytes: superBytes, super_required: 17179869184, super_ready: !short, is_userspace: false, anti_ok: true, unlocked: previewQuery('unlocked') === 'no' ? false : previewQuery('unlocked') === 'unknown' ? null : true };
+    return { serial: 'preview', product: 'shennong', super_bytes: superBytes, super_required: 17179869184, super_ready: !short, is_userspace: false, anti_ok: true, unlocked: previewQuery('unlocked') === 'no' ? false : previewQuery('unlocked') === 'unknown' ? null : true, link: previewLink() };
   },
   runFlash: async (args: { chosenSerial: string | null; preserveData: boolean; confirmWord: string; reboot: boolean }): Promise<FlashOutcome> => {
     if (isTauri()) return invoke('run_flash_cmd', args);

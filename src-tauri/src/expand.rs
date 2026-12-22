@@ -492,6 +492,10 @@ impl ExpandSession {
         } else {
             self.mark("准备 Recovery");
             self.enter_bootloader()?;
+            let link = crate::link::test(&self.profile.fastboot(), self.fastboot_serial.as_deref(), &self.logger);
+            if link.level == crate::link::LinkLevel::Unstable {
+                bail!("{}\n已停止，手机没有被修改。", link.message);
+            }
             for (part, path) in &images {
                 self.detail(format!("刷入 {}", part));
                 self.logger.write(&format!("正在刷入 Recovery：{} ← {:?}", part, path));

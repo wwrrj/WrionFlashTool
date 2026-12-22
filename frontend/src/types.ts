@@ -84,6 +84,13 @@ export interface DeviceSummary {
   model_certain?: boolean;
 }
 
+/** 数据线自检结果：slow 没断但很慢或忽快忽慢，unstable 试传时断开，unknown 手机不支持检测。 */
+export interface LinkReport {
+  level: 'good' | 'slow' | 'unstable' | 'unknown';
+  mb_per_s?: number | null;
+  message: string;
+}
+
 export interface EnvReport {
   serial: string;
   product: string;
@@ -96,6 +103,7 @@ export interface EnvReport {
   anti_ok: boolean;
   /** Bootloader 是否已解锁；手机没有报告时为空 */
   unlocked?: boolean | null;
+  link?: LinkReport | null;
 }
 
 export interface PartInfo {

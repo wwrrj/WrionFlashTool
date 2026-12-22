@@ -71,7 +71,7 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
     <PageFrame
       title={checking ? '正在检查手机' : attention ? '手机插上了，还差一步' : mismatch ? '这个刷机包不适合这台手机' : list.length ? '找到手机了' : '连接手机'}
       description={checking
-        ? '正在核对机型、解锁状态和系统分区。这一步只读取信息，不会写入任何内容。'
+        ? '正在核对机型、解锁状态、系统分区和数据线。这一步只读取信息，不会写入任何内容。'
         : attention || mismatch ? '手机没有被改动，处理好下面的问题再继续。'
           : list.length ? '下一步会检查这台手机能不能刷入这个包，只读取信息，不会改动手机。' : '用数据线把手机连到电脑，连好后这里会自动识别。'}
       aside={aside}
@@ -92,7 +92,7 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
       {checking ? (
         <ol className="plain-steps">
           <li><b>手机可能会自动重启一次</b><span>开机状态的手机会切换到 FASTBOOT 画面，不需要你操作。</span></li>
-          <li><b>读取手机信息</b><span>只读取，不写入。通常不到一分钟，读完自动进入下一步。</span></li>
+          <li><b>读取手机信息，试一下数据线</b><span>往手机内存里传几份数据，看会不会断，不写入手机。通常不到一分钟，读完自动进入下一步。</span></li>
         </ol>
       ) : list.length === 0 ? (
         <>

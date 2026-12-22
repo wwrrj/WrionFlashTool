@@ -6,6 +6,7 @@ pub mod package;
 pub mod device;
 pub mod model;
 pub mod gpt;
+pub mod link;
 pub mod relayout;
 pub mod flash;
 pub mod rootflash;

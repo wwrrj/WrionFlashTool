@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { DriverPromptModal } from './components/DriverPromptModal';
 import { ErrorModal } from './components/ErrorModal';
 import { GuideModal } from './components/GuideModal';
+import { CableModal } from './components/CableModal';
 import { LockedModal } from './components/LockedModal';
 import { LogDrawer } from './components/LogDrawer';
 import { NoticeModal } from './components/NoticeModal';
@@ -69,6 +70,8 @@ export function App() {
   const [superShort, setSuperShort] = useState<EnvReport | null>(null);
   /** 预检发现 Bootloader 没有解锁；值为检查通过后要继续的操作。 */
   const [locked, setLocked] = useState<{ proceed: () => void } | null>(null);
+  /** 试传数据时断开；retry 重新检测，proceed 不管它继续。 */
+  const [badCable, setBadCable] = useState<{ retry: () => void; proceed: () => void } | null>(null);
   /** 最近一次通过的检查结果。有值说明手机正停在 Fastboot。 */
   const [report, setReport] = useState<EnvReport | null>(null);
   /** 这台手机已经写入过内容：flash 写入中断，flashed 刷入成功，tool 用进阶工具操作过。有值就不能再说“没有被改动”。 */
@@ -146,8 +149,9 @@ export function App() {
    * 读取机型、super 容量和防回滚版本，不写入任何内容。
    * super 不足或没有解锁时弹出说明并返回 null；防回滚不通过时抛出错误。
    * onUnlockedAnyway：用户确定手机已解锁（误报）时继续的操作。
+   * onBadCable：试传数据断开时弹窗里的两个操作；为空表示用户已选择不管它。
    */
-  const precheck = async (ignoreLock: boolean, onUnlockedAnyway: () => void): Promise<EnvReport | null> => {
+  const precheck = async (ignoreLock: boolean, onUnlockedAnyway: () => void, onBadCable: { retry: () => void; proceed: () => void } | null): Promise<EnvReport | null> => {
     addLog('>>> 检查手机：机型、Super 容量、防回滚…');
     const report = await api.diagnostics(devices.selectedSerial);
     if (!report.super_ready) {
@@ -163,17 +167,22 @@ export function App() {
       setLocked({ proceed: onUnlockedAnyway });
       return null;
     }
+    if (report.link) addLog(`[数据线] ${report.link.message}`);
+    if (report.link?.level === 'unstable' && onBadCable) {
+      setBadCable(onBadCable);
+      return null;
+    }
     addLog(`[检查通过] ${report.product} · Super ${formatGiB(report.super_bytes)}`);
     return report;
   };
 
-  const checkDevice = async (ignoreLock = false) => {
+  const checkDevice = async (ignoreLock = false, ignoreCable = false) => {
     setChecking(true);
     setCheckError(null);
     setLeaveNote(null);
     setReport(null);
     try {
-      const next = await precheck(ignoreLock, () => void checkDevice(true));
+      const next = await precheck(ignoreLock, () => void checkDevice(true, ignoreCable), ignoreCable ? null : { retry: () => void checkDevice(ignoreLock), proceed: () => void checkDevice(ignoreLock, true) });
       if (next) {
         if (touchedSerial && touchedSerial !== selectedSerial) setTouched(null);
         setReport(next);
@@ -207,7 +216,7 @@ export function App() {
     }
   };
 
-  const start = async () => {
+  const start = async (ignoreCable = false) => {
     if (!profile || !options.mode) return;
     const preserveData = options.mode === 'update';
     const serial = devices.selectedSerial;
@@ -223,7 +232,7 @@ export function App() {
     try {
       // 刷入前再检查一次（手机可能已更换或重新连接），不通过就不会写入任何内容
       // 解锁状态在“连接手机”里已经确认过（含用户确认的误报），这里不再拦
-      if (!(await precheck(true, () => undefined))) {
+      if (!(await precheck(true, () => undefined, ignoreCable ? null : { retry: () => void start(), proceed: () => void start(true) }))) {
         setStep('plan');
         return;
       }
@@ -450,6 +459,13 @@ export function App() {
 
       {logsOpen && <LogDrawer logs={events.logs} onClose={() => setLogsOpen(false)} onClear={() => events.setLogs([])} onOpenFolder={openLogsFolder} />}
       {guideOpen && <GuideModal onClose={() => setGuideOpen(false)} />}
+      {badCable && (
+        <CableModal
+          onClose={() => setBadCable(null)}
+          onRetry={() => { setBadCable(null); badCable.retry(); }}
+          onIgnore={() => { setBadCable(null); badCable.proceed(); }}
+        />
+      )}
       {locked && <LockedModal onCancel={() => setLocked(null)} onIgnore={() => { setLocked(null); locked.proceed(); }} />}
       {noticeOpen && profile && <NoticeModal profile={profile} onClose={() => setNoticeOpen(false)} />}
       {update && (

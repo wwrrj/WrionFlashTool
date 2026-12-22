@@ -8,6 +8,15 @@ export interface ErrorAdvice {
 
 const RULES: { test: RegExp; advice: ErrorAdvice }[] = [
   {
+    // fastboot 传输途中断开时的原始报错，以及数据线自检的结论
+    test: /(write to|read from) device failed|status (read|write) failed|data (transfer|write|read) fail|too many links|数据线连接不稳定|可能是数据线接触不良/i,
+    advice: {
+      title: '数据线断了一下',
+      steps: ['换一根能传数据的线，最好是原装线；直接插电脑本身的 USB 口，不要用扩展坞', '手机应该还停在 FASTBOOT 画面。不用重启它，重新插紧数据线', '然后点重试，会从头再刷一遍，不影响结果'],
+      replug: true,
+    },
+  },
+  {
     test: /lock state|device is locked|not allowed in lock/i,
     advice: { title: '手机还没有解锁 Bootloader', steps: ['手机拒绝了写入。需要先按手机厂商的流程解锁，再回来刷入', '解锁会清空手机数据，解锁前请先备份'] },
   },

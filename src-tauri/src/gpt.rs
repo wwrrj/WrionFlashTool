@@ -468,6 +468,10 @@ pub fn restore(profile: &FlashProfile, session: &mut DeviceSession, source: &str
     }
 
     mark(session, 3);
+    let link = crate::link::test(&session.fastboot, session.serial.as_deref(), &session.logger);
+    if link.level == crate::link::LinkLevel::Unstable {
+        bail!("{}\n{}", link.message, UNTOUCHED);
+    }
     let (wrong, missing) = size_diff(&table, |name| partition_size(session, name));
     if !wrong.is_empty() || !missing.is_empty() {
         let list = |names: &[String]| names.join("、");

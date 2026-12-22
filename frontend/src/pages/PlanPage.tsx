@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderOpen, HardDrive, Minus, Sparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderOpen, HardDrive, Minus, Sparkles, TriangleAlert } from 'lucide-react';
 import { PageFrame } from '../components/PageFrame';
 import { pickFile } from '../lib/api';
 import { baseName, formatGiB } from '../lib/format';
@@ -43,6 +43,9 @@ export function PlanPage({ profile, report, options, onChange, onBack, onNext, o
       primary={<button className="btn primary large" disabled={Boolean(hint)} onClick={onNext}>下一步：核对 <ArrowRight size={17} /></button>}
     >
       {report && <CheckStrip report={report} />}
+      {(report?.link?.level === 'slow' || report?.link?.level === 'unstable') && (
+        <div className="callout warn"><TriangleAlert size={16} /><span>{report.link.message}<b>现在换还来得及</b>：换好后点“上一步”重新检查手机。开始刷入后就不能再拔线了。</span></div>
+      )}
 
       <div className="choice-grid">
         <button className={`choice ${options.mode === 'clean' ? 'selected' : ''}`} aria-pressed={options.mode === 'clean'} disabled={!canClean} onClick={() => onChange({ mode: 'clean' })}>
@@ -98,6 +101,7 @@ function CheckStrip({ report }: { report: EnvReport }) {
     { ok: report.unlocked === true, text: report.unlocked === true ? '已解锁' : report.unlocked === false ? '手机报告未解锁' : '没读到解锁状态' },
     { ok: true, text: `系统分区够用（${formatGiB(report.super_bytes)}）` },
     { ok: true, text: report.anti_package == null ? '无防回滚限制' : '版本可以刷入' },
+    ...(report.link && report.link.level !== 'unknown' ? [{ ok: report.link.level === 'good', text: report.link.level === 'good' ? '数据线正常' : '数据线不太稳' }] : []),
   ];
   return (
     <ul className="check-strip" aria-label="手机检查结果">

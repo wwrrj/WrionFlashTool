@@ -234,13 +234,14 @@ pub async fn run_diagnostics_cmd(
     // 读取机型、super 容量和防回滚版本；开机/Recovery 状态的手机会先重启到 bootloader
     tokio::task::spawn_blocking(move || -> anyhow::Result<EnvReport> {
         let chosen_serial = session.serial.clone();
-        let report = flash_gather_env(&profile, &mut session, chosen_serial.as_deref())?;
+        let mut report = flash_gather_env(&profile, &mut session, chosen_serial.as_deref())?;
         if report.is_userspace {
             session.run_fastboot(&["reboot", "bootloader"], Some("从 fastbootd 返回 bootloader"), false)?;
             if !session.dry_run {
                 session.wait_for_mode(false, 90)?;
             }
         }
+        report.link = Some(crate::link::test(&session.fastboot, session.serial.as_deref(), &session.logger));
         Ok(report)
     })
     .await

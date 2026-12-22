@@ -274,6 +274,7 @@ pub fn gather_environment(
         anti_package,
         anti_ok: anti_package.map_or(true, |pkg| anti_device <= pkg),
         unlocked,
+        link: None,
     })
 }
 

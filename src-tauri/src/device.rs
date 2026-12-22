@@ -104,6 +104,8 @@ pub struct EnvReport {
     pub anti_ok: bool,
     /// Bootloader 是否已解锁（`getvar unlocked`）；手机不支持这个变量时为空。
     pub unlocked: Option<bool>,
+    /// 数据线自检结果；没有检测时为空。
+    pub link: Option<crate::link::LinkReport>,
 }
 
 pub fn parse_size(value: &str) -> Result<u64> {
