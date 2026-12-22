@@ -832,7 +832,10 @@ impl ExpandSession {
             self.detail(format!("分区表操作 {}/{}", index + 1, commands.len()));
             self.logger
                 .write(&format!("步骤 {}/9：执行 GPT 操作 {}", index + 5, command));
-            let output = self.gpt_shell(command)?;
+            let output = self.gpt_shell(command).map_err(|e| anyhow!(
+                "重写分区表时中断（第 {}/{} 步），分区表可能只改了一半。\n不要重启或关机。先重试；仍然失败就到“恢复官方分区表”，用刚才的备份（{}）或官方分区表恢复。\n{}",
+                index + 1, commands.len(), backup_dir.display(), e
+            ))?;
             self.logger
                 .write(&format!("GPT 操作 {} 输出：{}", index + 1, output));
         }
