@@ -257,8 +257,11 @@ export interface BackupInfo {
   warnings: string[];
 }
 
+/** 改分区时使用哪个 Recovery：刷机包内置（默认）、自选镜像、手机上已装好的。 */
+export type RecoveryChoice = { kind: 'package' } | { kind: 'image'; path: string } | { kind: 'installed' };
+
 export interface ExpandProgressEvent {
-  phase: 'plan' | 'apply' | 'restore' | 'id' | 'root' | 'recovery';
+  phase: 'plan' | 'apply' | 'restore' | 'id' | 'root';
   steps: string[];
   /** 当前步骤序号（从 0 开始）；等于 steps.length 表示全部完成。 */
   current: number;

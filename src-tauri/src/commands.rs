@@ -4,7 +4,7 @@ use tauri::{AppHandle, command};
 
 use crate::config::{load_profile, resolve_profile_path, FlashProfile};
 use crate::device::{DeviceSession, EnvReport};
-use crate::expand::{ExpandPlan, ExpandSession, APPLY_STEPS, FLASH_REC_STEPS, PLAN_STEPS, RESTORE_STEPS};
+use crate::expand::{ExpandPlan, ExpandSession, RecoveryChoice, APPLY_STEPS, PLAN_STEPS, RESTORE_STEPS};
 use crate::model;
 use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env, wipe_userdata, FlashResult, WipeOutcome};
 use crate::idflash::run_id_flash;
@@ -549,14 +549,18 @@ pub async fn board_id_fix_cmd(
 pub async fn get_expand_plan_cmd(
     app: AppHandle,
     rom_root: Option<String>,
+    recovery: Option<RecoveryChoice>,
 ) -> Result<ExpandPlan, String> {
     let profile = get_active_profile(rom_root.as_deref(), None)?;
-    let logger = Logger::new(Some(app));
+    let mut logger = Logger::new(Some(app));
+    // 这一步可能刷入 Recovery，需要留下日志
+    let _ = logger.start(&profile.logs_dir, "wrion-expand-plan").map_err(|e| e.to_string())?;
     let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
+    let recovery = recovery.unwrap_or_default();
 
     tokio::task::spawn_blocking(move || {
         session.begin("plan", PLAN_STEPS);
-        session.ensure_recovery()?;
+        session.ensure_recovery(&recovery, false)?;
         session.init_sgdisk()?;
         let plan = session.build_plan()?;
         session.finish();
@@ -567,33 +571,11 @@ pub async fn get_expand_plan_cmd(
     .map_err(|e| e.to_string())
 }
 
-/// 把用户选择的第三方 Recovery 镜像刷入手机（扩容需要带 root 的 Recovery）。
-#[command]
-pub async fn flash_recovery_cmd(
-    app: AppHandle,
-    rom_root: Option<String>,
-    image_path: String,
-) -> Result<String, String> {
-    let profile = get_active_profile(rom_root.as_deref(), None)?;
-    let mut logger = Logger::new(Some(app));
-    let _ = logger.start(&profile.logs_dir, "wrion-recovery").map_err(|e| e.to_string())?;
-    let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
-
-    tokio::task::spawn_blocking(move || {
-        session.begin("recovery", FLASH_REC_STEPS);
-        session.flash_custom_recovery(std::path::Path::new(&image_path))?;
-        session.finish();
-        Ok::<_, anyhow::Error>("第三方 Recovery 已刷入，手机当前停在 Recovery 中，可以直接读取扩容方案".to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
-}
-
 #[command]
 pub async fn apply_expand_cmd(
     app: AppHandle,
     rom_root: Option<String>,
+    recovery: Option<RecoveryChoice>,
     confirm_word: String,
 ) -> Result<String, String> {
     let profile = get_active_profile(rom_root.as_deref(), None)?;
@@ -609,7 +591,8 @@ pub async fn apply_expand_cmd(
 
     let backup_dir = tokio::task::spawn_blocking(move || {
         session.begin("apply", APPLY_STEPS);
-        session.ensure_recovery()?;
+        // 读取方案时已经进入选定的 Recovery，还在里面就不再重复刷入
+        session.ensure_recovery(&recovery.unwrap_or_default(), true)?;
         session.init_sgdisk()?;
         let plan = session.build_plan()?;
         let backup = session.apply_expand(&plan)?;
@@ -652,6 +635,7 @@ pub async fn restore_backup_cmd(
     rom_root: Option<String>,
     backup_path: String,
     confirm_word: String,
+    recovery: Option<RecoveryChoice>,
 ) -> Result<String, String> {
     let profile = get_active_profile(rom_root.as_deref(), None)?;
     let exp_cfg = profile.expansion.as_ref()
@@ -667,7 +651,7 @@ pub async fn restore_backup_cmd(
 
     tokio::task::spawn_blocking(move || {
         session.begin("restore", RESTORE_STEPS);
-        session.restore_official(&b_path)?;
+        session.restore_official(&b_path, &recovery.unwrap_or_default())?;
         session.finish();
         Ok::<_, anyhow::Error>(())
     })

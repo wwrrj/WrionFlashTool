@@ -5,7 +5,7 @@ import { isMac } from './platform';
 import type {
   FlashPrepareEvent,
   BackupInfo, BoardIdFix, DetailKind, BoardIdMethod, BoardIdOutcome, DeviceSummary, DriverMissingEvent, FlashActivityEvent, FlashOutcome, FlashStepEvent, UsbDriverInstallResult, UsbDriverStatus, EnvReport, ExpandPlan, ExpandProgressEvent, ExtractProgressEvent, FlashProfile,
-  FlashStageEvent, PackageInfo, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
+  FlashStageEvent, PackageInfo, RecoveryChoice, UpdateInfo, RootCandidates, RootMethod, RootToolOutcome, WipeOutcome,
 } from '../types';
 
 export const isTauri = () =>
@@ -19,7 +19,7 @@ const previewProfile: FlashProfile = {
   package_name: 'ColorOS 16 Porting for Xiaomi 14 Pro · Vanilla', display_name: 'Xiaomi 14 Pro', notes: ['刷入前请备份重要资料。', '刷入过程中不要断开 USB。'],
   author: 'Wrion Team', qq_group: '', build_date: '2026-09-19', minimum_super_bytes: 0,
   erase_if_present: [], pre_erase: [], images_dir: '', super_dir: '', work_dir: '', logs_dir: '', tools_dir: '',
-  firmware: [], boot_chain: [], final_data: [], slot_suffix: '', dynamic_partitions: [{ name: 'mi_ext', dat_bytes: 0 }],
+  firmware: [], boot_chain: [{ action: 'flash', partition: 'recovery_a', file: 'boot/recovery.img' }], final_data: [], slot_suffix: '', dynamic_partitions: [{ name: 'mi_ext', dat_bytes: 0 }],
   flash_crc_lists: false, crc_list_file: '', sparse_crc_list_file: '', require_wipe_confirmation: true,
   confirmation_word: 'WIPE', update_confirmation_word: 'UPDATE', reboot_after_success: true,
   enable_root_menu: true, post_flash_id: true,
@@ -36,7 +36,7 @@ const previewOfficialProfile: FlashProfile = {
   ...previewProfile,
   package_name: '小米官方线刷包 OS2.0.221.0.VNBCNXM', display_name: 'shennong', author: 'Xiaomi 官方', qq_group: '', build_date: '2025-09-28',
   notes: ['这是小米官方线刷包。工具会逐条解析并执行包内 flash_all 脚本中的命令，遇到无法识别的内容会直接拒绝。', '工具不会执行 flash_all_lock 或任何锁定 Bootloader 的命令。'],
-  dynamic_partitions: [], post_flash_id: false, expansion: undefined, kind: 'official',
+  dynamic_partitions: [], boot_chain: [], post_flash_id: false, expansion: undefined, kind: 'official',
   official: { device: 'shennong', build_number: 'OS2.0.221.0.VNBCNXM', clean_script: 'flash_all.bat', keep_data_script: 'flash_all_except_storage.bat' },
 };
 
@@ -430,27 +430,21 @@ export const api = {
     return { output_path: `D:\\Preview\\WrionFlashTool\\root-patch\\${args.method}\\patched.img`, source_path: args.imagePath || `D:\\Preview\\ROM\\images\\${target}.img`, method: args.method, target, log_path: 'preview-root.log', rebooted: args.reboot };
   },
 
-  expandPlan: async (): Promise<ExpandPlan> => {
-    if (isTauri()) return invoke('get_expand_plan_cmd', {});
-    await simulateExpand('plan', ['连接手机', '进入 Recovery', '检查 Recovery 权限', '准备分区工具', '读取分区表']);
+  expandPlan: async (recovery: RecoveryChoice): Promise<ExpandPlan> => {
+    if (isTauri()) return invoke('get_expand_plan_cmd', { recovery });
+    await simulateExpand('plan', ['连接手机', '准备 Recovery', '进入 Recovery', '核对机型与权限', '准备分区工具', '读取分区表']);
     return previewPlan;
   },
-  /** 把用户选择的第三方 Recovery 镜像刷入手机，并确认它有 root 权限。 */
-  flashRecovery: async (imagePath: string): Promise<string> => {
-    if (isTauri()) return invoke('flash_recovery_cmd', { imagePath });
-    await simulateExpand('recovery', ['连接手机', '进入 Fastboot', '刷入 Recovery', '进入 Recovery', '检查 Recovery 权限']);
-    return '第三方 Recovery 已刷入，手机当前停在 Recovery 中，可以直接读取扩容方案';
-  },
-  applyExpand: async (confirmWord: string): Promise<string> => {
-    if (isTauri()) return invoke('apply_expand_cmd', { confirmWord });
-    await simulateExpand('apply', ['连接手机', '进入 Recovery', '检查 Recovery 权限', '准备分区工具', '读取分区表', '备份分区表', '清除数据', '重写分区表', '格式化 userdata']);
+  applyExpand: async (confirmWord: string, recovery: RecoveryChoice): Promise<string> => {
+    if (isTauri()) return invoke('apply_expand_cmd', { confirmWord, recovery });
+    await simulateExpand('apply', ['连接手机', '准备 Recovery', '进入 Recovery', '核对机型与权限', '准备分区工具', '读取分区表', '备份分区表', '清除数据', '重写分区表', '格式化 userdata']);
     return 'D:\\Preview\\ROM\\backup\\shennong-super-expand-20261010-170000.zip';
   },
   listBackups: (): Promise<BackupInfo[]> => (isTauri() ? invoke('list_backups_cmd', {}) : Promise.resolve(previewBackups)),
   inspectBackup: (backupPath: string): Promise<BackupInfo> => invoke('inspect_backup_cmd', { backupPath }),
-  restoreBackup: async (backupPath: string, confirmWord: string): Promise<string> => {
-    if (isTauri()) return invoke('restore_backup_cmd', { backupPath, confirmWord });
-    await simulateExpand('restore', ['检查备份', '连接手机', '进入 Recovery', '检查 Recovery 权限', '准备分区工具', '写入官方分区表', '核对分区范围', '清除数据']);
+  restoreBackup: async (backupPath: string, confirmWord: string, recovery: RecoveryChoice): Promise<string> => {
+    if (isTauri()) return invoke('restore_backup_cmd', { backupPath, confirmWord, recovery });
+    await simulateExpand('restore', ['检查备份', '连接手机', '准备 Recovery', '进入 Recovery', '核对机型与权限', '准备分区工具', '核对分区布局', '写入官方分区表', '核对分区范围', '清除数据']);
     return '官方分区表恢复成功';
   },
   openFolder: (path: string): Promise<void> => invoke('open_folder_cmd', { path }),

@@ -22,22 +22,30 @@ pub struct PartInfo {
 }
 
 /// 读取扩容方案的步骤。
-pub const PLAN_STEPS: &[&str] = &["连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具", "读取分区表"];
-/// 执行扩容的步骤（会重新进入 Recovery 并再次读取分区表）。
+pub const PLAN_STEPS: &[&str] = &["连接手机", "准备 Recovery", "进入 Recovery", "核对机型与权限", "准备分区工具", "读取分区表"];
+/// 执行扩容的步骤（会再次读取分区表）。
 pub const APPLY_STEPS: &[&str] = &[
-    "连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具", "读取分区表",
+    "连接手机", "准备 Recovery", "进入 Recovery", "核对机型与权限", "准备分区工具", "读取分区表",
     "备份分区表", "清除数据", "重写分区表", "格式化 userdata",
 ];
 /// 恢复官方分区表的步骤。
 pub const RESTORE_STEPS: &[&str] = &[
-    "检查备份", "连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具",
+    "检查备份", "连接手机", "准备 Recovery", "进入 Recovery", "核对机型与权限", "准备分区工具",
     "核对分区布局", "写入官方分区表", "核对分区范围", "清除数据",
 ];
 
-/// 刷入用户选择的第三方 Recovery 的步骤。
-pub const FLASH_REC_STEPS: &[&str] = &[
-    "连接手机", "进入 Fastboot", "刷入 Recovery", "进入 Recovery", "检查 Recovery 权限",
-];
+/// 改分区时使用哪个 Recovery。它必须提供带 root 权限的 ADB。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecoveryChoice {
+    /// 刷机包内置的 Recovery（默认）
+    #[default]
+    Package,
+    /// 用户选择的第三方 Recovery 镜像
+    Image { path: String },
+    /// 手机上已经装好的第三方 Recovery，不刷入任何东西
+    Installed,
+}
 
 /// 推送给前端的 `expand_progress` 事件。
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +82,8 @@ pub struct ExpandSession {
     pub cfg: ExpansionConfig,
     pub logger: Logger,
     pub device: String,
+    /// 手机报告过的、刷机包支持的所有代号，用来核对备份归属
+    identities: Vec<String>,
     pub sgdisk_cmd: String,
     pub adb_serial: Option<String>,
     pub fastboot_serial: Option<String>,
@@ -107,6 +117,7 @@ impl ExpandSession {
             cfg,
             logger,
             device: String::new(),
+            identities: Vec::new(),
             sgdisk_cmd: "sgdisk".to_string(),
             adb_serial: None,
             fastboot_serial: None,
@@ -303,98 +314,109 @@ impl ExpandSession {
         bail!("等待设备进入 fastboot 超时。请确认手机已连接，并已解锁 Bootloader")
     }
 
-    /// 把用户选择的第三方 Recovery 镜像刷入手机，随后重启到该 Recovery 并确认有 root 权限。
-    /// 分区名优先取刷机包里 recovery 的刷入项，包里没有就用 recovery_a / recovery_b。
-    pub fn flash_custom_recovery(&mut self, image: &Path) -> Result<()> {
-        self.mark("连接手机");
-        if !image.is_file() {
-            bail!("Recovery 镜像不存在：{:?}", image);
-        }
-        let mut magic = [0u8; 8];
-        {
-            use std::io::Read;
-            let mut f = std::fs::File::open(image)?;
-            let n = f.read(&mut magic)?;
-            if n < 8 || !(&magic == b"ANDROID!" || &magic == b"VNDRBOOT") {
-                bail!("{:?} 不是有效的 Recovery 镜像（需要 Android boot 格式的 .img）", image);
-            }
-        }
+    pub(crate) fn fb_var(&self, name: &str) -> Option<String> {
+        let text = self.fb_run(&["getvar", name], true).ok()?;
+        let prefix = format!("{}:", name);
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(&prefix).map(|v| v.trim().to_string()))
+            .filter(|v| !v.is_empty())
+    }
 
+    /// 让手机进入 bootloader（不是 fastbootd），并以 Bootloader 报告的机型核对刷机包。
+    /// 第三方系统会改掉系统和 fastbootd 里的机型，只有这里读到的可信。
+    pub(crate) fn enter_bootloader(&mut self) -> Result<()> {
         let state = self.adb_transport_state();
         if !state.is_empty() {
-            self.logger
-                .write(&format!("检测到 ADB/{}，正在重启到 bootloader", state));
+            self.logger.write(&format!("检测到 ADB/{}，正在重启到 bootloader", state));
             self.adb_run(&["reboot", "bootloader"], false)?;
             std::thread::sleep(Duration::from_secs(2));
         }
-        self.mark("进入 Fastboot");
         self.wait_for_fastboot()?;
-        let userspace = self
-            .fb_run(&["getvar", "is-userspace"], true)
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains("is-userspace: yes");
-        if userspace {
+        let userspace = |s: &Self| s.fb_var("is-userspace").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
+        if userspace(self) {
             self.logger.write("检测到 fastbootd，正在返回 bootloader");
             self.fb_run(&["reboot", "bootloader"], false)?;
-            std::thread::sleep(Duration::from_secs(2));
-            self.wait_for_fastboot()?;
+            let start = Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                self.wait_for_fastboot()?;
+                if !userspace(self) {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(60) {
+                    bail!("手机没有从 Fastbootd 回到 Bootloader，请手动重启到 Fastboot 后重试");
+                }
+            }
         }
-
-        self.mark("刷入 Recovery");
-        let mut partitions: Vec<String> = self
-            .profile
-            .boot_chain
-            .iter()
-            .filter(|op| op.action == "flash" && op.partition.starts_with("recovery"))
-            .map(|op| op.partition.clone())
-            .collect();
-        if partitions.is_empty() {
-            partitions = vec!["recovery_a".to_string(), "recovery_b".to_string()];
+        let product = self.fb_var("product").ok_or_else(|| anyhow!("无法从 Bootloader 读取机型"))?;
+        if !self.cfg.codenames.contains(&product) {
+            bail!("{}", crate::model::mismatch_message(&product, &self.cfg.codenames));
         }
-        let path_arg = image.display().to_string();
-        let mut flashed = 0;
-        for part in &partitions {
-            self.logger.write(&format!("正在刷入 Recovery 到 {}", part));
-            self.fb_run(&["flash", part, path_arg.as_str()], false)?;
-            flashed += 1;
-        }
-        if flashed == 0 {
-            bail!("没有可刷入的 recovery 分区");
-        }
-        self.logger.write("Recovery 已刷入，正在重启到 Recovery");
-        self.fb_run(&["reboot", "recovery"], false)?;
-        std::thread::sleep(Duration::from_secs(2));
-
-        self.mark("进入 Recovery");
-        self.wait_for_recovery()?;
-        self.mark("检查 Recovery 权限");
-        if !self.recovery_is_root() {
-            bail!("Recovery 已刷入，但进入后没有 root 权限的 ADB。请换一个第三方 Recovery 镜像再试。");
-        }
-        self.logger.write("第三方 Recovery 已就绪，ADB 具有 root 权限");
+        self.logger.write(&format!("Bootloader 确认机型为 {}", product));
+        self.device = product.clone();
+        self.identities.push(product);
         Ok(())
     }
 
-    /// 官方 Recovery 没有 root 权限的 ADB，扩容必须用第三方 Recovery。
-    const NEED_THIRD_PARTY_REC: &'static str = "当前 Recovery 没有 root 权限的 ADB（多半是官方 Recovery），无法扩容。\
-        请先在扩容页点“选择 Recovery 镜像并刷入”，由工具把第三方 Recovery（如 TWRP）刷入手机，\
-        再重新操作。工具不会自动替换手机里现有的 Recovery。";
+    /// 刷机包里刷入 recovery 的操作：(分区名, 镜像路径)。
+    pub fn package_recovery(profile: &FlashProfile) -> Vec<(String, PathBuf)> {
+        profile
+            .boot_chain
+            .iter()
+            .filter(|op| op.action == "flash" && op.partition.starts_with("recovery"))
+            .filter_map(|op| Some((op.partition.clone(), profile.images_dir.join(op.file.as_ref()?))))
+            .collect()
+    }
+
+    /// 按选择得到要刷入的 (分区名, 镜像)，并在动手机之前检查镜像。使用手机现有的 Recovery 时为空。
+    fn recovery_images(&self, choice: &RecoveryChoice) -> Result<Vec<(String, PathBuf)>> {
+        let package = Self::package_recovery(&self.profile);
+        let images = match choice {
+            RecoveryChoice::Installed => return Ok(Vec::new()),
+            RecoveryChoice::Package if package.is_empty() => {
+                bail!("这个刷机包没有内置 Recovery。请改选“自选镜像”，或使用手机上已经装好的第三方 Recovery。手机没有被修改。")
+            }
+            RecoveryChoice::Package => package,
+            RecoveryChoice::Image { path } => {
+                let partitions = if package.is_empty() {
+                    vec!["recovery_a".to_string(), "recovery_b".to_string()]
+                } else {
+                    package.into_iter().map(|(part, _)| part).collect()
+                };
+                partitions.into_iter().map(|part| (part, PathBuf::from(path))).collect()
+            }
+        };
+        for (_, path) in &images {
+            let mut magic = [0u8; 8];
+            let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic));
+            if let Err(e) = read {
+                bail!("无法读取 Recovery 镜像 {:?}：{}。手机没有被修改。", path, e);
+            }
+            if &magic != b"ANDROID!" && &magic != b"VNDRBOOT" {
+                bail!("{:?} 不是有效的 Recovery 镜像（需要 Android boot 格式的 .img）。手机没有被修改。", path);
+            }
+        }
+        Ok(images)
+    }
+
+    /// 改分区要求 Recovery 提供带 root 权限的 ADB，官方 Recovery 没有。
+    const NEED_ROOT_REC: &'static str = "这个 Recovery 没有 root 权限的 ADB（多半是官方 Recovery），不能用来改分区。\
+        分区表和数据没有被修改。请把 Recovery 改选为“自选镜像”，选择适配本机型的第三方 Recovery（如 TWRP）后重试。";
 
     /// 等待 ADB 进入 Recovery。官方 Recovery 通常不会出现 recovery 状态的 ADB 设备
-    /// （最多是 sideload），超时或检测到 sideload 都按"需要第三方 Recovery"提示。
+    /// （最多是 sideload），超时或检测到 sideload 都按没有 root 权限提示。
     fn wait_for_recovery(&mut self) -> Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(90) {
             match self.adb_transport_state().as_str() {
                 "recovery" => return Ok(()),
-                "sideload" => bail!("{}", Self::NEED_THIRD_PARTY_REC),
+                "sideload" => bail!("{}", Self::NEED_ROOT_REC),
                 _ => {}
             }
             self.detail(format!("等待手机进入 Recovery… 已等待 {} 秒", start.elapsed().as_secs()));
             std::thread::sleep(Duration::from_secs(1));
         }
-        bail!("等待 Recovery 的 ADB 超时。{}", Self::NEED_THIRD_PARTY_REC)
+        bail!("等待 Recovery 的 ADB 超时。{}", Self::NEED_ROOT_REC)
     }
 
     /// 已在 Recovery 里的 ADB 是否有 root 权限。
@@ -404,46 +426,78 @@ impl ExpandSession {
             .unwrap_or(false)
     }
 
-    /// 让手机进入「当前已安装」的 Recovery，并确认它有 root 权限；不会刷入或替换任何 Recovery。
-    pub fn ensure_recovery(&mut self) -> Result<()> {
+    fn reboot_fastboot_to_recovery(&mut self) -> Result<()> {
+        self.fb_run(&["reboot", "recovery"], false)?;
+        std::thread::sleep(Duration::from_secs(2));
+        self.mark("进入 Recovery");
+        self.wait_for_recovery()
+    }
+
+    /// 让手机进入选定的 Recovery，确认有 root 权限，并核对真实机型。
+    /// `reuse` 为 true 时，手机已经在可用的 Recovery 里就直接使用，不重复刷入。
+    pub fn ensure_recovery(&mut self, choice: &RecoveryChoice, reuse: bool) -> Result<()> {
         self.mark("连接手机");
+        let images = self.recovery_images(choice)?;
         let state = self.adb_transport_state();
-        if state == "recovery" {
-            self.logger.write("手机已在 Recovery，直接使用当前 Recovery");
-        } else {
+        let in_recovery = state == "recovery";
+
+        if in_recovery && (reuse || images.is_empty()) && self.recovery_is_root() {
+            self.logger.write("手机已在可用的 Recovery 中，直接使用");
+        } else if images.is_empty() {
+            // 使用手机现有的 Recovery，不刷入任何东西
+            if in_recovery {
+                bail!("{}", Self::NEED_ROOT_REC);
+            }
             self.mark("进入 Recovery");
+            self.logger.write("正在重启到手机现有的 Recovery（不刷入任何 Recovery）");
             if !state.is_empty() {
-                self.logger
-                    .write(&format!("检测到 ADB/{}，正在重启到 Recovery（不刷入任何 Recovery）", state));
                 self.adb_run(&["reboot", "recovery"], false)?;
             } else if !self.fastboot_devices()?.is_empty() {
-                self.logger
-                    .write("检测到 Fastboot，正在重启到 Recovery（不刷入任何 Recovery）");
                 self.fb_run(&["reboot", "recovery"], false)?;
             } else {
                 bail!("未检测到手机，请用数据线连接手机（开机、Recovery、Fastboot 均可）后重试");
             }
             std::thread::sleep(Duration::from_secs(2));
+            self.wait_for_recovery()?;
+        } else {
+            self.mark("准备 Recovery");
+            self.enter_bootloader()?;
+            for (part, path) in &images {
+                self.detail(format!("刷入 {}", part));
+                self.logger.write(&format!("正在刷入 Recovery：{} ← {:?}", part, path));
+                self.fb_run(&["flash", part, &path.display().to_string()], false)?;
+            }
+            self.reboot_fastboot_to_recovery()?;
         }
 
-        self.mark("检查 Recovery 权限");
-        self.wait_for_recovery()?;
+        self.mark("核对机型与权限");
         if !self.recovery_is_root() {
-            bail!("{}", Self::NEED_THIRD_PARTY_REC);
+            bail!("{}", Self::NEED_ROOT_REC);
         }
         self.logger.write("Recovery ADB 具有 root 权限");
 
-        let dev_out = self
-            .adb_shell("getprop ro.product.device", true)
-            .unwrap_or_default();
-        let dev = dev_out.lines().next().unwrap_or("").trim().to_string();
-        self.device = dev.clone();
-        if !self.cfg.codenames.contains(&dev) {
-            bail!(
-                "Recovery 机型不匹配：检测到 {}，支持：{}",
-                dev,
-                self.cfg.codenames.join(", ")
-            );
+        let props = self.adb_shell(&crate::model::probe_command(), true).unwrap_or_default();
+        match crate::model::resolve_props(&props, &self.cfg.codenames) {
+            crate::model::PropModel::Match(name) => {
+                if self.device.is_empty() {
+                    self.device = name.clone();
+                }
+                self.identities.push(name);
+            }
+            // 刚才已经在 Bootloader 里确认过机型，Recovery 里的属性不同不影响
+            _ if !self.device.is_empty() => {}
+            other => {
+                self.logger.write(&format!(
+                    "Recovery 报告的机型是 {}，与刷机包不一致；重启到 Bootloader 核对真实机型",
+                    other.name().unwrap_or("未知")
+                ));
+                self.enter_bootloader()?;
+                self.reboot_fastboot_to_recovery()?;
+                self.mark("核对机型与权限");
+                if !self.recovery_is_root() {
+                    bail!("{}", Self::NEED_ROOT_REC);
+                }
+            }
         }
         Ok(())
     }
@@ -804,7 +858,7 @@ impl ExpandSession {
     }
 
     /// 用备份（zip 或旧版目录）恢复扩容前的官方 GPT，并核对恢复后的分区范围。
-    pub fn restore_official(&mut self, backup_path: &Path) -> Result<()> {
+    pub fn restore_official(&mut self, backup_path: &Path, recovery: &RecoveryChoice) -> Result<()> {
         self.mark("检查备份");
         let check = backup::inspect_backup(backup_path, &self.cfg);
         if !check.supported {
@@ -812,9 +866,9 @@ impl ExpandSession {
         }
         let contents = backup::read_backup(backup_path)?;
 
-        self.ensure_recovery()?;
+        self.ensure_recovery(recovery, false)?;
         if let Some(expected) = check.device.as_deref().filter(|d| *d != "unknown-device") {
-            if expected != self.device {
+            if !self.identities.iter().any(|d| d == expected) {
                 bail!(
                     "备份来自 {}，当前手机是 {}。为防止写错分区表，已停止恢复。",
                     expected,
@@ -918,7 +972,7 @@ impl ExpandSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{part_number, ExpandSession};
+    use super::{part_number, ExpandSession, RecoveryChoice};
 
     #[test]
     fn partition_numbers_follow_names() {
@@ -928,6 +982,15 @@ mod tests {
         );
         assert_eq!((part_number(&rows, "super", 32), part_number(&rows, "userdata", 33)), (33, 34));
         assert_eq!(part_number(&[], "super", 32), 32);
+    }
+
+    #[test]
+    fn recovery_defaults_to_package() {
+        assert_eq!(RecoveryChoice::default(), RecoveryChoice::Package);
+        let parse = |s: &str| serde_json::from_str::<RecoveryChoice>(s).unwrap();
+        assert_eq!(parse(r#"{"kind":"package"}"#), RecoveryChoice::Package);
+        assert_eq!(parse(r#"{"kind":"installed"}"#), RecoveryChoice::Installed);
+        assert_eq!(parse(r#"{"kind":"image","path":"D:/twrp.img"}"#), RecoveryChoice::Image { path: "D:/twrp.img".into() });
     }
 
     #[test]

@@ -642,3 +642,14 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 @media (prefers-reduced-motion: reduce) {
   .phone-screen, .ps-dialog em.hit, .ps-boot i, .phone-cable.flowing, .safety.writing i { animation: none; }
 }
+
+/* 扩容页：Recovery 选择 */
+.pick-list { display: grid; gap: 8px; }
+.pick { position: relative; display: grid; gap: 2px; padding: 11px 14px 11px 42px; border: 1px solid var(--line); border-radius: var(--r-md, 10px); text-align: left; transition: border-color .15s; }
+.pick::before { content: ""; position: absolute; top: 14px; left: 14px; width: 16px; height: 16px; border: 1.5px solid #bcc3c0; border-radius: 50%; }
+.pick:hover:not(:disabled) { border-color: #b9c0bd; }
+.pick.selected { border-color: var(--ink); }
+.pick.selected::before { border: 5px solid var(--ink); }
+.pick:disabled { opacity: .5; cursor: not-allowed; }
+.pick strong { color: var(--ink); font-size: 14px; }
+.pick small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }

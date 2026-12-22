@@ -433,7 +433,7 @@ export function App() {
         />
       )}
       {step === 'expand' && profile?.expansion && (
-        <ExpandPage config={profile.expansion} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={exitExpand} />
+        <ExpandPage profile={profile} config={profile.expansion} logs={events.logs} onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={exitExpand} />
       )}
       {step === 'boardid' && (
         <BoardIdPage onShowLogs={showLogs} onLog={addLog} onBusyChange={setToolBusy} onExit={() => setStep(returnStep)} />

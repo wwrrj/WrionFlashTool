@@ -8,9 +8,10 @@ import { ToolProgress } from '../components/ToolProgress';
 import { useExpandProgress } from '../hooks/useExpandProgress';
 import { api, pickFile, pickFolder } from '../lib/api';
 import { errorMessage, GIB } from '../lib/format';
-import type { BackupInfo, ExpandPlan, ExpansionConfig } from '../types';
+import type { BackupInfo, ExpandPlan, ExpansionConfig, FlashProfile, RecoveryChoice } from '../types';
 
 interface ExpandPageProps {
+  profile: FlashProfile;
   config: ExpansionConfig;
   logs: string[];
   onShowLogs: () => void;
@@ -26,11 +27,13 @@ type Tab = 'expand' | 'restore';
  * 扩容：start → reading（读取方案）→ confirm → running → done
  * 恢复：start（选择备份）→ confirm → running → done
  */
-type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'done' | 'flashing';
+type RecoveryKind = RecoveryChoice['kind'];
+type Stage = 'start' | 'reading' | 'confirm' | 'running' | 'done';
 
 const gib = (bytes?: number | null) => (bytes ? `${(bytes / GIB).toFixed(2)} GiB` : '—');
 
-export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onExit }: ExpandPageProps) {
+export function ExpandPage({ profile, config, logs, onShowLogs, onLog, onBusyChange, onExit }: ExpandPageProps) {
+  const hasPackageRecovery = profile.boot_chain.some((op) => op.action === 'flash' && op.partition.startsWith('recovery') && op.file);
   const [tab, setTab] = useState<Tab>('expand');
   const [stage, setStage] = useState<Stage>('start');
   const [error, setError] = useState<string | null>(null);
@@ -45,10 +48,11 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   const [backupAcked, setBackupAcked] = useState(false);
   const { progress, reset: resetProgress } = useExpandProgress();
 
+  const [recKind, setRecKind] = useState<RecoveryKind>(hasPackageRecovery ? 'package' : 'image');
   const [recImage, setRecImage] = useState<string | null>(null);
-  const [recNotice, setRecNotice] = useState<string | null>(null);
+  const recovery: RecoveryChoice | null = recKind === 'image' ? (recImage ? { kind: 'image', path: recImage } : null) : { kind: recKind };
 
-  const busy = stage === 'reading' || stage === 'running' || stage === 'flashing';
+  const busy = stage === 'reading' || stage === 'running';
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 
   const expandWord = config.confirm_word || 'EXPAND';
@@ -87,22 +91,15 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   };
 
   const readPlan = () => runTask('reading', 'start', async () => {
-    setPlan(await api.expandPlan());
+    if (!recovery) return;
+    setPlan(await api.expandPlan(recovery));
     setWord('');
     setStage('confirm');
   });
 
-  const flashRecovery = () => runTask('flashing', 'start', async () => {
-    if (!recImage) return;
-    setRecNotice(null);
-    const message = await api.flashRecovery(recImage);
-    onLog(`[Recovery] ${message}`);
-    setRecNotice(message);
-    setStage('start');
-  });
-
   const applyExpand = () => runTask('running', 'confirm', async () => {
-    const backupPath = await api.applyExpand(word);
+    if (!recovery) return;
+    const backupPath = await api.applyExpand(word, recovery);
     onLog(`[扩容成功] GPT 备份：${backupPath}`);
     setResult(backupPath);
     setCopies([]);
@@ -111,8 +108,8 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   });
 
   const restore = () => runTask('running', 'confirm', async () => {
-    if (!selected) return;
-    const message = await api.restoreBackup(selected.path, word);
+    if (!selected || !recovery) return;
+    const message = await api.restoreBackup(selected.path, word, recovery);
     onLog(`[分区表还原成功] ${message}`);
     setResult(message);
     setStage('done');
@@ -143,24 +140,36 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
   );
   const errorBox = error && <pre className="error-text">{error}</pre>;
   const back = <button className="btn" onClick={() => onExit(false)}><ArrowLeft size={15} /> 返回刷机</button>;
-  // 扩容和恢复都需要带 root 的 Recovery：手机刷回官方包后 Recovery 往往变成官方的，恢复页也要能刷入
+  const recoveryOptions: { kind: RecoveryKind; name: string; hint: string; disabled?: boolean }[] = [
+    { kind: 'package', name: '使用内置的 Recovery', hint: hasPackageRecovery ? '推荐。刷机包自带，工具自动刷入，不用自己找' : '这个刷机包没有自带 Recovery', disabled: !hasPackageRecovery },
+    { kind: 'image', name: '自选第三方 Recovery', hint: recImage ?? '内置的用不了时，选择适配本机型的镜像（.img），例如 TWRP' },
+    { kind: 'installed', name: '用手机上已经装好的', hint: '不刷入任何 Recovery。必须是带 root 权限的第三方 Recovery' },
+  ];
+  // 改分区需要带 root 的 Recovery。默认用刷机包内置的；包里是官方 Recovery 时再由用户改选
   const recoveryCard = (
     <section className="card">
-      <div className="card-title">第三方 Recovery</div>
-      <p className="muted">{tab === 'expand' ? '扩容' : '恢复分区表'}需要手机装有<b>带 root 权限的第三方 Recovery</b>（如 TWRP）。如果手机现在是官方 Recovery，请选择第三方 Recovery 镜像（.img），工具会帮你刷入。刷入只替换 Recovery，不会清除数据；手机需已解锁 Bootloader。已经装有第三方 Recovery 的不需要这一步，工具也不会自动替换它。</p>
-      {recImage && <code className="mono guard-path">{recImage}</code>}
-      {recNotice && <div className="callout info"><CheckCircle2 size={16} /><span>{recNotice}</span></div>}
-      <div className="inline-actions">
-        <button className="btn" onClick={() => void pickFile('Recovery 镜像', ['img']).then((p) => { if (p) { setRecImage(p); setRecNotice(null); } })}><FileArchive size={15} /> 选择 Recovery 镜像</button>
-        <button className="btn" disabled={!recImage} onClick={() => void flashRecovery()}><HardDrive size={15} /> 刷入所选 Recovery</button>
+      <div className="card-title">用哪个 Recovery 来改分区</div>
+      <div className="pick-list" role="radiogroup" aria-label="Recovery">
+        {recoveryOptions.map((o) => (
+          <button key={o.kind} role="radio" aria-checked={recKind === o.kind} className={`pick ${recKind === o.kind ? 'selected' : ''}`} disabled={o.disabled} onClick={() => { setRecKind(o.kind); setError(null); }}>
+            <strong>{o.name}</strong><small>{o.hint}</small>
+          </button>
+        ))}
       </div>
+      {recKind === 'image' && (
+        <div className="inline-actions">
+          <button className="btn" onClick={() => void pickFile('Recovery 镜像', ['img']).then((p) => { if (p) setRecImage(p); })}><FileArchive size={15} /> {recImage ? '重新选择镜像' : '选择 Recovery 镜像'}</button>
+        </div>
+      )}
+      <p className="muted">这一步只替换 Recovery，不会清除数据。手机需要已解锁 Bootloader。</p>
     </section>
   );
+  const needImage = recovery ? undefined : '请先选择 Recovery 镜像';
 
   // ---------- 执行中：实时进度 ----------
   if (busy) {
-    const title = stage === 'flashing' ? '正在刷入第三方 Recovery' : stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
-    const description = stage === 'flashing' ? '只刷入 Recovery 分区，不会清除手机数据。手机会重启到 Fastboot 和 Recovery。' : stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : '整个过程需要几分钟，期间手机会多次重启。';
+    const title = stage === 'reading' ? '正在读取扩容方案' : tab === 'expand' ? '正在扩容 Super' : '正在恢复官方分区表';
+    const description = stage === 'reading' ? '只读取分区表，确认方案前不会修改任何分区。' : '整个过程需要几分钟，期间手机会多次重启。';
     return <ToolProgress title={title} description={description} progress={progress} logs={logs} onShowLogs={onShowLogs} />;
   }
 
@@ -234,7 +243,8 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
         title="Super 物理扩容"
         description="当刷机包需要的 Super 分区比手机现有的大时，用它扩大分区。"
         secondary={back}
-        primary={<button className="btn primary large" onClick={() => void readPlan()}>读取扩容方案 <ArrowRight size={17} /></button>}
+        hint={needImage}
+        primary={<button className="btn primary large" disabled={!recovery} onClick={() => void readPlan()}>读取扩容方案 <ArrowRight size={17} /></button>}
       >
         {tabs}
         <div className="callout danger"><TriangleAlert size={16} /><span>扩容会重新划分手机的 GPT 分区表，<b>手机里的全部数据都会被清空</b>。开始前会自动备份分区表并压缩保存。</span></div>
@@ -243,7 +253,7 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
           <div className="card-title">流程</div>
           <ol className="steps compact">
             <li>连接手机（开机、Recovery、Fastboot 均可）</li>
-            <li>工具重启到手机当前的 Recovery（不会自动刷入或替换 Recovery），确认有 root 权限后读取分区表并计算扩容方案（只读取，不修改）</li>
+            <li>{recKind === 'installed' ? '工具重启到手机现有的 Recovery' : '工具核对真实机型，刷入所选的 Recovery 并重启进去'}，确认有 root 权限后读取分区表、计算方案（不修改分区）</li>
             <li>你确认方案并输入确认词后，才会备份并修改分区</li>
           </ol>
         </section>
@@ -284,8 +294,8 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
       title="恢复官方分区表"
       description="选择扩容时生成的备份压缩包。工具会检查它是否完整、是否属于当前机型，符合要求才能继续。"
       secondary={back}
-      hint={selected && !selected.supported ? '这个备份不能用于当前刷机包' : !selected ? '请先选择备份' : undefined}
-      primary={<button className="btn primary large" disabled={!selected?.supported || inspecting} onClick={() => { setWord(''); setStage('confirm'); }}>下一步 <ArrowRight size={17} /></button>}
+      hint={selected && !selected.supported ? '这个备份不能用于当前刷机包' : !selected ? '请先选择备份' : needImage}
+      primary={<button className="btn primary large" disabled={!selected?.supported || !recovery || inspecting} onClick={() => { setWord(''); setStage('confirm'); }}>下一步 <ArrowRight size={17} /></button>}
     >
       {tabs}
       <div className="backup-list">
