@@ -715,7 +715,11 @@ fn test_fastboot_activity_parsing() {
 
 #[test]
 fn test_fastboot_mode_and_device_list_parsing() {
-    use wrion_flash_tool_lib::device::{mode_from_getvar, parse_fastboot_devices};
+    use wrion_flash_tool_lib::device::{mode_from_getvar, parse_fastboot_devices, parse_unlocked};
+    assert_eq!(parse_unlocked("yes"), Some(true));
+    assert_eq!(parse_unlocked("No"), Some(false));
+    // 认不出的值按未知处理，不能误报成“未解锁”
+    assert_eq!(parse_unlocked("unknown"), None);
     assert_eq!(mode_from_getvar(0, "is-userspace: yes\nFinished. Total time: 0.001s"), Some(true));
     assert_eq!(mode_from_getvar(0, "is-userspace: no"), Some(false));
     // 旧 bootloader 不认识这个变量：手机在线，按 bootloader 处理

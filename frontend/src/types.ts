@@ -92,6 +92,8 @@ export interface EnvReport {
   anti?: string | null;
   anti_package?: number | null;
   anti_ok: boolean;
+  /** Bootloader 是否已解锁；手机没有报告时为空 */
+  unlocked?: boolean | null;
 }
 
 export interface PartInfo {

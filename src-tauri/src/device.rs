@@ -102,6 +102,8 @@ pub struct EnvReport {
     pub anti_package: Option<u32>,
     /// 设备防回滚版本不高于刷机包（可以刷入）。
     pub anti_ok: bool,
+    /// Bootloader 是否已解锁（`getvar unlocked`）；手机不支持这个变量时为空。
+    pub unlocked: Option<bool>,
 }
 
 pub fn parse_size(value: &str) -> Result<u64> {
@@ -1417,6 +1419,15 @@ pub fn mode_from_getvar(code: i32, text: &str) -> Option<bool> {
         Some(false)
     } else {
         None
+    }
+}
+
+/// 解析 `getvar unlocked` 的值；认不出的内容按未知处理，不当成“未解锁”。
+pub fn parse_unlocked(value: &str) -> Option<bool> {
+    match value.trim().to_lowercase().as_str() {
+        "yes" | "true" | "1" => Some(true),
+        "no" | "false" | "0" => Some(false),
+        _ => None,
     }
 }
 

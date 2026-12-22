@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::config::{DynamicPartition, FlashProfile, ImageOp};
 use crate::device::{
-    parse_img2simg_record, parse_size, run_process_with, DetailKind, DetailProgress, DeviceSession, EnvReport,
+    parse_img2simg_record, parse_size, parse_unlocked, run_process_with, DetailKind, DetailProgress, DeviceSession, EnvReport,
     FastbootRun, ProgressMeter, ProcessResult, RunOptions, SpeedMeter, IMG2SIMG_PROGRESS_ENV,
 };
 use crate::package::{is_preserved_data_partition, read_package_anti, validate_package};
@@ -268,6 +268,8 @@ pub fn gather_environment(
         .getvar("is-userspace", true)?
         .map_or(false, |v| v.to_lowercase() == "yes");
     let anti = session.getvar("anti", true)?;
+    // 只用于提示用户，读不到不影响检查
+    let unlocked = session.getvar("unlocked", true)?.as_deref().and_then(parse_unlocked);
     let anti_package = read_package_anti(profile)?;
     let anti_device = anti.as_deref().and_then(|a| a.trim().parse::<u32>().ok()).unwrap_or(0);
 
@@ -281,6 +283,7 @@ pub fn gather_environment(
         anti,
         anti_package,
         anti_ok: anti_package.map_or(true, |pkg| anti_device <= pkg),
+        unlocked,
     })
 }
 
