@@ -296,8 +296,13 @@ impl ExpandSession {
             .lines()
             .filter_map(|line| re.captures(line.trim()).map(|caps| caps[1].to_string()))
             .collect::<Vec<_>>();
-        if let Some(serial) = devices.first() {
-            self.fastboot_serial = Some(serial.clone());
+        // 序列号在 ADB 和 Fastboot 下相同：优先认准刚才那台，避免把分区表写到另一台手机
+        let same = devices.iter().find(|s| self.adb_serial.as_ref() == Some(*s));
+        match (same, devices.as_slice()) {
+            (Some(serial), _) => self.fastboot_serial = Some(serial.clone()),
+            (None, [only]) => self.fastboot_serial = Some(only.clone()),
+            (None, []) => {}
+            _ => bail!("同时连接了多台 Fastboot 手机，请只保留要操作的那一台"),
         }
         Ok(devices)
     }
