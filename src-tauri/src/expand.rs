@@ -31,7 +31,7 @@ pub const APPLY_STEPS: &[&str] = &[
 /// 恢复官方分区表的步骤。
 pub const RESTORE_STEPS: &[&str] = &[
     "检查备份", "连接手机", "进入 Recovery", "检查 Recovery 权限", "准备分区工具",
-    "写入官方分区表", "核对分区范围", "清除数据",
+    "核对分区布局", "写入官方分区表", "核对分区范围", "清除数据",
 ];
 
 /// 刷入用户选择的第三方 Recovery 的步骤。
@@ -79,6 +79,15 @@ pub struct ExpandSession {
     pub fastboot_serial: Option<String>,
     phase: Option<(&'static str, &'static [&'static str])>,
     current: std::cell::Cell<usize>,
+}
+
+/// 按名字找分区编号；列表里没有或不唯一时用配置里的编号（随后还会核对名字）。
+fn part_number(rows: &[crate::gpt::GptPart], name: &str, fallback: u32) -> u32 {
+    let mut hits = rows.iter().filter(|r| r.name == name);
+    match (hits.next(), hits.next()) {
+        (Some(only), None) => only.number,
+        _ => fallback,
+    }
 }
 
 impl ExpandSession {
@@ -587,26 +596,30 @@ impl ExpandSession {
             }
         }
 
-        let super_info = self.parse_part_info(self.cfg.super_part, &self.cfg.disk)?;
-        let userdata_info = self.parse_part_info(self.cfg.userdata_part, &self.cfg.disk)?;
+        // 同一机型的新旧官方分区表里 super 的编号不同（小米 14 有 32 和 33 两种），以手机上的分区名为准
+        let rows = crate::gpt::parse_sgdisk_print(&print_text);
+        let super_part = part_number(&rows, "super", self.cfg.super_part);
+        let userdata_part = part_number(&rows, "userdata", self.cfg.userdata_part);
+        let super_info = self.parse_part_info(super_part, &self.cfg.disk)?;
+        let userdata_info = self.parse_part_info(userdata_part, &self.cfg.disk)?;
 
         if super_info.name != "super" {
             bail!(
                 "分区 {} 名称是 {:?}，不是 super",
-                self.cfg.super_part,
+                super_part,
                 super_info.name
             );
         }
         if userdata_info.name != "userdata" {
             bail!(
                 "分区 {} 名称是 {:?}，不是 userdata",
-                self.cfg.userdata_part,
+                userdata_part,
                 userdata_info.name
             );
         }
         if (super_info.last + 1) != userdata_info.first {
             bail!(
-                "super 与 userdata 不相邻：super_last={}, userdata_first={}",
+                "super 与 userdata 之间还有别的分区（例如新版分区表的 super_ext），目前不支持在这种布局上扩容，分区没有被修改：super_last={}, userdata_first={}",
                 super_info.last,
                 userdata_info.first
             );
@@ -647,8 +660,8 @@ impl ExpandSession {
             new_super_last,
             new_userdata_first,
             new_userdata_bytes: new_ud_bytes,
-            super_part: self.cfg.super_part,
-            userdata_part: self.cfg.userdata_part,
+            super_part,
+            userdata_part,
         })
     }
 
@@ -810,6 +823,8 @@ impl ExpandSession {
             }
         }
         self.init_sgdisk()?;
+        self.mark("核对分区布局");
+        self.check_backup_layout(&contents.gpt)?;
 
         let local_gpt = self.profile.work_dir.join("gpt-restore.bin");
         std::fs::create_dir_all(&self.profile.work_dir)?;
@@ -845,11 +860,38 @@ impl ExpandSession {
         Ok(())
     }
 
+    fn print_rows(&self) -> Result<Vec<crate::gpt::GptPart>> {
+        let text = self.adb_shell(&format!("{} --print {}", self.sgdisk_cmd, self.cfg.disk), false)?;
+        Ok(crate::gpt::parse_sgdisk_print(&text))
+    }
+
+    /// 备份之后手机可能换过另一版官方分区表。除 super / userdata 外位置有任何不同就不能写回，
+    /// 否则 devinfo、misc 等分区会错位。
+    fn check_backup_layout(&self, gpt: &[u8]) -> Result<()> {
+        let backup = match crate::gpt::parse_sgdisk_backup(gpt, 4096) {
+            Ok(table) => table,
+            Err(e) => {
+                self.logger.write(&format!("[注意] 备份里的分区项无法解析（{}），跳过布局核对", e));
+                return Ok(());
+            }
+        };
+        let diff = crate::gpt::layout_diff(&backup.parts, &self.print_rows()?);
+        if !diff.is_empty() {
+            bail!(
+                "这份备份和手机现在的分区布局不是同一版，写回会让其他分区错位。已停止恢复，分区没有被修改。\n涉及分区：{}",
+                diff.join("、")
+            );
+        }
+        self.logger.write("布局核对通过：除 super / userdata 外与备份一致");
+        Ok(())
+    }
+
     /// 恢复后读取 super / userdata 的扇区范围，与备份记录的扩容前范围比对。
     fn verify_restored(&self, plan: &std::collections::HashMap<String, String>) -> Result<()> {
+        let rows = self.print_rows()?;
         let checks = [
-            (self.cfg.super_part, "super_old"),
-            (self.cfg.userdata_part, "userdata_old"),
+            (part_number(&rows, "super", self.cfg.super_part), "super_old"),
+            (part_number(&rows, "userdata", self.cfg.userdata_part), "userdata_old"),
         ];
         for (part, key) in checks {
             let Some((first, last)) = plan.get(key).and_then(|v| backup::parse_range(v)) else {
@@ -876,7 +918,17 @@ impl ExpandSession {
 
 #[cfg(test)]
 mod tests {
-    use super::ExpandSession;
+    use super::{part_number, ExpandSession};
+
+    #[test]
+    fn partition_numbers_follow_names() {
+        // 小米 14 新版官方分区表：super 33、userdata 34，与内置默认值 32/33 不同
+        let rows = crate::gpt::parse_sgdisk_print(
+            "  32          214528          241151   104.0 MiB   FFFF  vm-persist\n  33          241152         3124735   11.0 GiB    FFFF  super\n  34         3124736       124895226   464.5 GiB   A03A  userdata\n",
+        );
+        assert_eq!((part_number(&rows, "super", 32), part_number(&rows, "userdata", 33)), (33, 34));
+        assert_eq!(part_number(&[], "super", 32), 32);
+    }
 
     #[test]
     fn parses_sgdisk_sector_fields_on_separate_lines() {

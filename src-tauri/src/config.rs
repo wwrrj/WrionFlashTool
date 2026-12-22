@@ -178,6 +178,7 @@ pub fn display_profile_rel() -> String {
 
 /// 内置扩容默认值：(机型代号, super 目标字节数, super 分区号, userdata 分区号)，分区都在 /dev/block/sda。
 /// 刷机包没有写 [expansion] 时也提供扩容到 16 GiB；包里写了的以包为准。
+/// 分区号只是默认值：扩容时按手机上的分区名查找（小米 14 新版官方分区表是 33 / 34）。
 /// - 小米 14 / 14 Pro（houji、shennong）：super 32、userdata 33
 /// - 小米 15 Pro（haotian）：super 33、userdata 34（2026-11-23 真机 sgdisk 只读核对，扇区 4096，userdata 是最后一个分区）
 const BUILTIN_EXPANSION: &[(&str, u64, u32, u32)] = &[
