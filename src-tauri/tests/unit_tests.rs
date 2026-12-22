@@ -1,7 +1,7 @@
 use tempfile::tempdir;
 use wrion_flash_tool_lib::config::load_profile;
 use wrion_flash_tool_lib::flash::{is_host_read_error, is_overflow_flash_error, logical_flash_size, needs_logical_resize};
-use wrion_flash_tool_lib::package::is_preserved_data_partition;
+use wrion_flash_tool_lib::package::{collect_required_paths, is_preserved_data_partition};
 use wrion_flash_tool_lib::sdat2img::{parse_ranges, sdat2img};
 use wrion_flash_tool_lib::sparse::{
     build_android_sparse_from_raw, build_wipe_super_image, extract_sparse_prefix,
@@ -57,6 +57,75 @@ fn test_config_load_and_fields() {
     assert_eq!(profile.wipe_super_dat, None);
     assert!(!profile.enable_root_menu);
     assert!(!profile.post_flash_id);
+}
+
+/// 把一份配置写进临时刷机包并解析。
+fn parse_profile_text(text: &str) -> wrion_flash_tool_lib::config::FlashProfile {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("flash_profile.toml");
+    std::fs::write(&path, text).unwrap();
+    load_profile(dir.path(), &path).unwrap()
+}
+
+/// docs/ 里的示例必须一直能被程序解析，字段的含义也要和文档一致。
+#[test]
+fn test_documented_example_profile() {
+    let profile = parse_profile_text(include_str!("../../docs/examples/flash_profile.toml"));
+    assert_eq!(profile.codenames, vec!["houji", "houjiin"]);
+    assert_eq!(profile.notes.len(), 2);
+    assert_eq!(profile.minimum_super_bytes, 16 << 30);
+    assert_eq!(profile.anti_version_file.as_deref(), Some("anti_version.txt"));
+    assert_eq!((profile.firmware.len(), profile.boot_chain.len()), (2, 10));
+    assert_eq!(profile.wipe_super_image.as_deref(), Some("super_empty.img"));
+    assert_eq!(profile.set_active_slot.as_deref(), Some("a"));
+    assert!(!profile.flash_crc_lists);
+
+    let required = collect_required_paths(&profile, false);
+    for rel in [
+        "images/super_empty.img",
+        "images/firmware/modem.img",
+        "images/super/system.new.dat",
+        "images/super/system.transfer.list",
+        "images/super/product.img",
+    ] {
+        assert!(required.iter().any(|p| p.ends_with(rel)), "缺少 {rel}");
+    }
+    assert!(!required.iter().any(|p| p.ends_with("images/super/product.transfer.list")));
+}
+
+/// docs/flash-profile.md 里的最小配置可以直接使用，默认值也与文档的表格一致。
+#[test]
+fn test_documented_minimal_profile() {
+    let doc = include_str!("../../docs/flash-profile.md").replace("\r\n", "\n");
+    let section = doc.split("## 最小配置").nth(1).expect("文档缺少“最小配置”");
+    let toml = section.split("```toml\n").nth(1).and_then(|s| s.split("```").next()).expect("最小配置缺少 toml 代码块");
+    let profile = parse_profile_text(toml);
+    assert_eq!(profile.boot_chain.len(), 2);
+    assert!(profile.dynamic_partitions.is_empty());
+
+    assert_eq!(profile.slot_suffix, "_a");
+    assert_eq!(profile.wipe_super_image.as_deref(), Some("super_empty_16g.img"));
+    assert_eq!(profile.crc_list_file, "crclist.txt");
+    assert_eq!(profile.sparse_crc_list_file, "sparsecrclist.txt");
+    assert_eq!(profile.set_active_slot, None);
+    assert_eq!((profile.confirmation_word.as_str(), profile.update_confirmation_word.as_str()), ("WIPE", "UPDATE"));
+    assert!(profile.post_flash_id && profile.reboot_after_success);
+    for (dir, name) in [
+        (&profile.images_dir, "images"),
+        (&profile.super_dir, "super"),
+        (&profile.work_dir, "work"),
+        (&profile.logs_dir, "logs"),
+        (&profile.tools_dir, "tools"),
+    ] {
+        assert!(dir.ends_with(name), "{dir:?} 应为 {name}");
+    }
+
+    let exp = profile.expansion.expect("扩容始终可用");
+    assert_eq!((exp.disk.as_str(), exp.super_part, exp.userdata_part), ("/dev/block/sda", 32, 33));
+    assert_eq!(exp.target_bytes, 16 << 30);
+    assert!(exp.backup_dir.ends_with("backup") && exp.sgdisk_dir.ends_with("tools/sgdisk-arm64"));
+    assert_eq!(exp.remote_sgdisk_dir, "/tmp/wrion-sgdisk");
+    assert_eq!((exp.confirm_word.as_str(), exp.restore_confirm_word.as_str()), ("EXPAND", "RESTORE"));
 }
 
 #[test]
