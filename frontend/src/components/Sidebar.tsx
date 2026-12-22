@@ -4,6 +4,8 @@ import { BookOpen, Check, ChevronDown, Copy, Loader2, ScrollText } from 'lucide-
 import { storage } from '../lib/storage';
 import { WIZARD_STEPS } from '../wizard';
 import type { Step } from '../wizard';
+import { SafetyCard } from './SafetyCard';
+import type { Safety } from './SafetyCard';
 
 /** 侧栏里的进阶工具入口。 */
 export interface SidebarTool {
@@ -24,6 +26,10 @@ interface SidebarProps {
   values: (string | null)[];
   /** 刷入进行中时锁定导航。 */
   locked: boolean;
+  safety: Safety;
+  /** 手机停在 Fastboot 且没有被改动时可用：放弃刷入，重启回原系统。 */
+  onLeave?: () => void;
+  leaving: boolean;
   onNavigate: (step: Step) => void;
   onShowLogs: () => void;
   onShowNotice?: () => void;
@@ -33,7 +39,7 @@ interface SidebarProps {
   tools: SidebarTool[];
 }
 
-export function Sidebar({ step, values, locked, onNavigate, onShowLogs, onShowNotice, qqGroup, toolActive, tools }: SidebarProps) {
+export function Sidebar({ step, values, locked, safety, onLeave, leaving, onNavigate, onShowLogs, onShowNotice, qqGroup, toolActive, tools }: SidebarProps) {
   const [copied, setCopied] = useState(false);
   // 新手用不到这些工具，默认收起；展开过就记住
   const [toolsOpen, setToolsOpen] = useState(() => storage.toolsOpen());
@@ -82,6 +88,8 @@ export function Sidebar({ step, values, locked, onNavigate, onShowLogs, onShowNo
             );
           })}
         </ol>
+
+        <SafetyCard safety={safety} onLeave={onLeave} leaving={leaving} />
 
         <div className="rail-group">
           <button className="rail-toggle" onClick={toggleTools} aria-expanded={showTools} disabled={Boolean(toolActive)}>

@@ -41,6 +41,20 @@ li.paused .rail-dot { border-color: var(--ink); color: var(--ink); background: v
 li.done .rail-text strong { color: var(--body); }
 li.active .rail-text strong, li.paused .rail-text strong { color: var(--ink); font-weight: 600; }
 
+/* 安全状态：手机有没有被改动，任何时候都看得到 */
+.safety { display: grid; gap: 4px; margin: 12px 0 8px; padding: 12px; border-radius: var(--r-lg); color: var(--body); background: var(--surface); transition: background .3s, color .3s; }
+.safety strong { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; }
+.safety i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.safety p { font-size: 12px; line-height: 1.6; }
+.safety.safe i { background: var(--success); }
+.safety.writing { color: #7c3f08; background: #fdeecb; }
+.safety.writing i { background: #d97706; animation: breathe 1.6s ease-in-out infinite; }
+.safety.danger { color: #8c1d1d; background: #fbe3e1; }
+.safety.danger i { background: var(--danger); }
+.safety button { display: inline-flex; align-items: center; justify-self: start; gap: 5px; margin-top: 4px; color: var(--ink); font-size: 12px; font-weight: 600; text-decoration: underline; text-decoration-color: #b9c0bd; text-underline-offset: 3px; }
+.safety button:hover:not(:disabled) { text-decoration-color: currentColor; }
+@keyframes breathe { 50% { opacity: .35; } }
+
 .rail-group { display: grid; gap: 1px; }
 .rail-toggle { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 8px; border-radius: var(--r-md); color: var(--muted); font-size: 12px; font-weight: 600; }
 .rail-toggle:not(:disabled):hover { color: var(--ink); }
@@ -613,5 +627,5 @@ code { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-s
 
 @media (max-height: 620px) { .phone.lg { --w: 116px; } }
 @media (prefers-reduced-motion: reduce) {
-  .phone-screen, .ps-dialog em.hit, .ps-boot i, .phone-cable.flowing { animation: none; }
+  .phone-screen, .ps-dialog em.hit, .ps-boot i, .phone-cable.flowing, .safety.writing i { animation: none; }
 }

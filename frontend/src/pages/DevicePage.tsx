@@ -13,6 +13,8 @@ interface DevicePageProps {
   /** 正在读取手机信息（机型、Super 容量、防回滚、解锁状态）。 */
   checking: boolean;
   checkError: string | null;
+  /** 用户选择“先不刷了”之后的结果说明。 */
+  leaveNote: { ok: boolean; text: string } | null;
   onBack: () => void;
   /** 检查手机，通过后进入下一步。 */
   onCheck: () => void;
@@ -23,7 +25,7 @@ type Way = 'on' | 'fastboot';
 /** 手机已插上，但还需要用户在手机上操作，工具暂时控制不了它。 */
 const needsAttention = (d?: DeviceSummary) => (d?.mode === 'unauthorized' || d?.mode === 'offline' ? d.mode : null);
 
-export function DevicePage({ devices, profile, checking, checkError, onBack, onCheck }: DevicePageProps) {
+export function DevicePage({ devices, profile, checking, checkError, leaveNote, onBack, onCheck }: DevicePageProps) {
   const { devices: list, current, scanning, scanError } = devices;
   const [way, setWay] = useState<Way>('on');
   const driver = useUsbDriver(list.length === 0 && !checking);
@@ -75,6 +77,7 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
         {checking ? <><Loader2 size={16} className="spin" /> 正在检查…</> : <>检查手机 <ArrowRight size={17} /></>}
       </button>}
     >
+      {leaveNote && !checking && <div className={`callout ${leaveNote.ok ? 'safe' : 'danger'}`}>{leaveNote.ok ? <CheckCircle2 size={16} /> : <TriangleAlert size={16} />}<span className="pre">{leaveNote.text}</span></div>}
       {checkError && !checking && <div className="callout danger"><TriangleAlert size={16} /><span className="pre">{checkError}</span></div>}
       {checking ? (
         <ol className="plain-steps">

@@ -4,6 +4,7 @@ import { ErrorModal } from './components/ErrorModal';
 import { LockedModal } from './components/LockedModal';
 import { LogDrawer } from './components/LogDrawer';
 import { NoticeModal } from './components/NoticeModal';
+import type { Safety } from './components/SafetyCard';
 import { Sidebar } from './components/Sidebar';
 import type { SidebarTool } from './components/Sidebar';
 import { Cpu, HardDrive, KeyRound, Sparkles } from 'lucide-react';
@@ -68,6 +69,12 @@ export function App() {
   const [locked, setLocked] = useState<{ proceed: () => void } | null>(null);
   /** 最近一次通过的检查结果。有值说明手机正停在 Fastboot。 */
   const [report, setReport] = useState<EnvReport | null>(null);
+  /** 这台手机已经写入过内容：flash 写入中断，flashed 刷入成功，tool 用进阶工具操作过。有值就不能再说“没有被改动”。 */
+  const [touched, setTouched] = useState<'flash' | 'tool' | 'flashed' | null>(null);
+  /** 被写入过的那台手机；换一台手机后标记作废。 */
+  const [touchedSerial, setTouchedSerial] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const [leaveNote, setLeaveNote] = useState<{ ok: boolean; text: string } | null>(null);
   /** 启动时检查到的新版本，非空即弹出更新提示。 */
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
@@ -115,6 +122,22 @@ export function App() {
   // 检查手机时设备会重启，暂停自动检测以免干扰
   const devices = useDevices(Boolean(profile), step === 'device' && !checking);
 
+  // 阶段 2 起开始写入。标记一旦设上就保留：失败重试时阶段会清零，但手机已经不是原样了
+  const writing = step === 'run' && (events.stage?.stage ?? 0) >= 2;
+  const { selectedSerial } = devices;
+  useEffect(() => {
+    if (!writing) return;
+    setTouched('flash');
+    setTouchedSerial(selectedSerial);
+  }, [writing, selectedSerial]);
+  // 读取主板 ID 不改动手机，其他工具都会写入
+  const toolWriting = toolBusy && step !== 'boardid';
+  useEffect(() => {
+    if (!toolWriting) return;
+    setTouched((prev) => prev ?? 'tool');
+    setTouchedSerial(selectedSerial);
+  }, [toolWriting, selectedSerial]);
+
   const patchOptions = useCallback((patch: Partial<FlashOptions>) => setOptions((prev) => ({ ...prev, ...patch })), []);
 
   /**
@@ -145,10 +168,12 @@ export function App() {
   const checkDevice = async (ignoreLock = false) => {
     setChecking(true);
     setCheckError(null);
+    setLeaveNote(null);
     setReport(null);
     try {
       const next = await precheck(ignoreLock, () => void checkDevice(true));
       if (next) {
+        if (touchedSerial && touchedSerial !== selectedSerial) setTouched(null);
         setReport(next);
         setStep('plan');
       }
@@ -158,6 +183,25 @@ export function App() {
       setCheckError(message);
     } finally {
       setChecking(false);
+    }
+  };
+
+  /** 不刷了：手机还没有被改动，让它从 Fastboot 重启回原来的系统。 */
+  const leave = async () => {
+    setLeaving(true);
+    try {
+      await api.boardIdFix('reboot_system', report?.serial && isTauri() ? report.serial : devices.selectedSerial);
+      addLog('[退出] 已让手机重启回原系统');
+      setLeaveNote({ ok: true, text: '手机正在重启回原来的系统，数据和系统都没有被改动。看到桌面后就可以拔线了。' });
+    } catch (e) {
+      const message = errorMessage(e);
+      addLog(`[退出] 重启失败：${message}`);
+      setLeaveNote({ ok: false, text: '没能让手机自动重启。手机没有被改动，长按电源键约 10 秒就能回到原来的系统。' });
+    } finally {
+      setLeaving(false);
+      setReport(null);
+      setCheckError(null);
+      setStep('device');
     }
   };
 
@@ -207,6 +251,7 @@ export function App() {
         }
       }
       setWipe(wipeResult);
+      setTouched('flashed');
       setRebooted(outcome.rebooted);
       if (wipeResult === 'failed') addLog('[注意] 系统已刷入，但数据没有清除成功，手机停在 Fastboot');
       else if (reboot && !outcome.rebooted) addLog('[提示] 手机没有自动重启，请长按电源键手动重启');
@@ -247,6 +292,8 @@ export function App() {
     setOptions(DEFAULT_OPTIONS);
     events.resetProgress();
     setReport(null);
+    setTouched(null);
+    setLeaveNote(null);
     setStep('device');
   };
 
@@ -270,6 +317,24 @@ export function App() {
     }
   };
   const busy = running || toolBusy || wiping;
+  const inFastboot = step === 'device'
+    ? device?.mode === 'fastboot' || device?.mode === 'fastbootd'
+    : Boolean(report);
+  const canLeave = !touched && inFastboot && !busy && !checking && !inTool && (step === 'device' || step === 'plan' || step === 'review');
+
+  const safety: Safety = (() => {
+    if (touched === 'flashed' && !toolBusy) {
+      return wipe === 'failed'
+        ? { tone: 'danger', title: '先别重启手机', text: '新系统已写入，旧数据还没清除。' }
+        : { tone: 'safe', title: '新系统已写入', text: rebooted ? '等手机自己开机就行。' : '长按电源键就能开机。' };
+    }
+    if (toolWriting) return { tone: 'writing', title: '正在操作手机', text: '不要拔线，也不要按手机按键。' };
+    if (running && (writing || touched)) return { tone: 'writing', title: '正在写入手机', text: '不要拔线，也不要按手机按键。' };
+    if (touched === 'flash') return { tone: 'danger', title: '写入没有完成', text: '先别关机、别重启手机。重新刷一遍通常就能恢复。' };
+    if (touched === 'tool') return { tone: 'neutral', title: '你用工具操作过手机', text: '手机现在的状态，以工具页给出的提示为准。' };
+    if (inFastboot) return { tone: 'safe', title: '手机没有被改动', text: '它只是停在 FASTBOOT 画面，系统和数据都在。' };
+    return { tone: 'safe', title: '手机没有被改动', text: '点“开始刷入”之前，随时可以停下来。' };
+  })();
   const isOfficial = profile?.kind === 'official';
   const tools: SidebarTool[] = [
     {
@@ -330,6 +395,9 @@ export function App() {
         tools={tools}
         values={railValues}
         locked={busy || checking}
+        safety={safety}
+        onLeave={canLeave ? () => void leave() : undefined}
+        leaving={leaving}
         onNavigate={setStep}
         onShowLogs={showLogs}
         onShowNotice={profile ? () => setNoticeOpen(true) : undefined}
@@ -340,7 +408,7 @@ export function App() {
         <PackagePage key={profile?.rom_root ?? 'none'} pkg={pkg} profile={profile} profileError={profileError} onNext={() => setStep('device')} onShowNotice={() => setNoticeOpen(true)} />
       )}
       {step === 'device' && profile && (
-        <DevicePage devices={devices} profile={profile} checking={checking} checkError={checkError} onBack={() => setStep('package')} onCheck={() => void checkDevice()} />
+        <DevicePage devices={devices} profile={profile} checking={checking} checkError={checkError} leaveNote={leaveNote} onBack={() => setStep('package')} onCheck={() => void checkDevice()} />
       )}
       {step === 'plan' && profile && (
         <PlanPage profile={profile} report={report} options={options} onChange={patchOptions} onBack={() => setStep('device')} onNext={() => setStep('review')} onOpenExpand={openExpand} />
