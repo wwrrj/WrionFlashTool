@@ -9,33 +9,18 @@
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{bail, Result};
 use serde::Serialize;
 
-#[cfg(windows)]
-macro_rules! embed {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, include_bytes!(concat!("../resources/usb-driver/", $name)) as &[u8])),*]
-    };
-}
+use crate::embedded::USB_DRIVER;
+use crate::platform_tools::extract_embedded;
 
 pub const INF_NAME: &str = "android_winusb.inf";
 
-/// (相对路径, 内容)。.inf 必须保持原始字节，否则与 .cat 签名不符。
-/// 只有 Windows 需要：macOS / Linux 自带 ADB 与 Fastboot 所需的 USB 支持，不内置这些文件。
-#[cfg(windows)]
-const FILES: &[(&str, &[u8])] = embed![
-    "android_winusb.inf",
-    "android_winusb.cat",
-    "source.properties",
-    "amd64/WdfCoInstaller01009.dll",
-    "amd64/winusbcoinstaller2.dll",
-    "amd64/WUDFUpdate_01009.dll",
-    "amd64/NOTICE.txt",
-];
-
-#[cfg(not(windows))]
-const FILES: &[(&str, &[u8])] = &[];
+/// 驱动的签名目录，用来判断系统里装的是不是这份驱动。
+const CATALOG: &[u8] = include_bytes!("../resources/usb-driver/android_winusb.cat");
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DriverStatus {
@@ -54,10 +39,6 @@ pub struct InstallResult {
     pub message: String,
 }
 
-fn catalog() -> &'static [u8] {
-    FILES.iter().find(|(n, _)| *n == "android_winusb.cat").map(|(_, d)| *d).unwrap_or_default()
-}
-
 /// 系统驱动库（DriverStore）里是否已有这份驱动：按 .cat 内容比对，不依赖系统语言。
 fn installed_in_driver_store() -> bool {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -66,7 +47,7 @@ fn installed_in_driver_store() -> bool {
     entries.flatten().any(|e| {
         let name = e.file_name().to_string_lossy().to_lowercase();
         name.starts_with("android_winusb.inf_")
-            && fs::read(e.path().join("android_winusb.cat")).is_ok_and(|c| c == catalog())
+            && fs::read(e.path().join("android_winusb.cat")).is_ok_and(|c| c == CATALOG)
     })
 }
 
@@ -106,23 +87,12 @@ pub fn status() -> DriverStatus {
 }
 
 /// 释放驱动文件，返回 .inf 路径。
+/// macOS / Linux 自带 ADB 与 Fastboot 所需的 USB 支持，不内置这些文件。
 pub fn extract() -> Result<PathBuf> {
-    if FILES.is_empty() {
+    if USB_DRIVER.is_empty() {
         bail!("这个系统不需要安装 USB 驱动");
     }
-    let key: usize = FILES.iter().map(|(_, d)| d.len()).sum();
-    let dir = crate::platform_tools::cache_base_dir().join(format!("usb-driver-{:x}", key));
-    for (name, data) in FILES {
-        let path = dir.join(name);
-        if fs::metadata(&path).is_ok_and(|m| m.len() == data.len() as u64) {
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("无法创建驱动目录：{:?}", parent))?;
-        }
-        fs::write(&path, data).with_context(|| format!("无法释放驱动文件 {}", name))?;
-    }
-    Ok(dir.join(INF_NAME))
+    Ok(extract_embedded("usb-driver", &USB_DRIVER)?.join(INF_NAME))
 }
 
 /// 以管理员身份运行 pnputil 安装驱动（会弹出 UAC 授权）。

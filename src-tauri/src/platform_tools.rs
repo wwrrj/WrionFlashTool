@@ -14,97 +14,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-macro_rules! embed {
-    ($dir:literal: $($name:literal),* $(,)?) => {
-        &[$(($name, include_bytes!(concat!("../resources/", $dir, "/", $name)) as &[u8])),*]
-    };
-}
+use crate::embedded::{self, Archive};
 
 /// 可执行文件名：Windows 上加 .exe。
 pub fn exe(name: &str) -> String {
     format!("{}{}", name, std::env::consts::EXE_SUFFIX)
 }
-
-/// (文件名, 内容)，来自 platform-tools 36.0.1（Windows）。
-/// 其中 fastboot.exe 是 tools/fastboot 里自编译的 37.0.1 改版：设置 FASTBOOT_PROGRESS=1 时
-/// 额外输出逐字节发送进度，其余行为与官方一致（32 位，与官方 AdbWinApi.dll 配套）。
-#[cfg(windows)]
-const EMBEDDED: &[(&str, &[u8])] = embed!["platform-tools":
-    "fastboot.exe",
-    "adb.exe",
-    "AdbWinApi.dll",
-    "AdbWinUsbApi.dll",
-    "libwinpthread-1.dll",
-    "make_f2fs.exe",
-    "make_f2fs_casefold.exe",
-    "mke2fs.exe",
-    "mke2fs.conf",
-    "NOTICE.txt",
-    "source.properties",
-];
-
-/// (文件名, 内容)，来自 platform-tools 37.0.1（macOS，x86_64 + arm64 通用二进制，带 Google 签名）。
-/// make_f2fs 通过 @loader_path/lib64 加载 libc++.dylib，所以要保持目录结构。
-#[cfg(target_os = "macos")]
-const EMBEDDED: &[(&str, &[u8])] = embed!["platform-tools-macos":
-    "fastboot",
-    "adb",
-    "make_f2fs",
-    "make_f2fs_casefold",
-    "mke2fs",
-    "mke2fs.conf",
-    "lib64/libc++.dylib",
-    "NOTICE.txt",
-    "source.properties",
-];
-
-#[cfg(not(any(windows, target_os = "macos")))]
-const EMBEDDED: &[(&str, &[u8])] = &[];
-
-/// Android arm64 版 sgdisk 及其依赖库；刷机包没带 tools/sgdisk-arm64 时扩容用这份推送到手机。
-/// 它运行在手机上，与电脑系统无关。
-const SGDISK: &[(&str, &[u8])] = embed!["sgdisk-arm64":
-    "sgdisk",
-    "libc++.so",
-    "libext2_uuid.so",
-];
-
-/// Root 修补工具。它们和 platform-tools 一样释放到隔离的缓存目录，运行时不要求用户安装
-/// WSL、MSYS2、Python 或其它外部环境。
-#[cfg(windows)]
-const ROOT_TOOLS: &[(&str, &[u8])] = &[
-    ("kernelsu/ksud.exe", include_bytes!("../resources/root-tools/kernelsu/ksud.exe") as &[u8]),
-    ("apatch/kptools.exe", include_bytes!("../resources/root-tools/apatch/kptools.exe") as &[u8]),
-    ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
-    ("apatch/msys-2.0.dll", include_bytes!("../resources/root-tools/apatch/msys-2.0.dll") as &[u8]),
-    ("apatch/msys-z.dll", include_bytes!("../resources/root-tools/apatch/msys-z.dll") as &[u8]),
-];
-
-/// macOS（Apple Silicon）：内置原生 arm64 ksud、kptools 以及通用 kpimg-android。
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const ROOT_TOOLS: &[(&str, &[u8])] = &[
-    ("kernelsu/ksud", include_bytes!("../resources/root-tools-macos/kernelsu/ksud-aarch64") as &[u8]),
-    ("apatch/kptools", include_bytes!("../resources/root-tools-macos/apatch/kptools") as &[u8]),
-    ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
-];
-
-/// macOS（Intel x86_64）：内置原生 x86_64 ksud 和 kpimg-android；上游 0.13.9 未提供 x86_64 kptools。
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const ROOT_TOOLS: &[(&str, &[u8])] = &[
-    ("kernelsu/ksud", include_bytes!("../resources/root-tools-macos/kernelsu/ksud-x86_64") as &[u8]),
-    ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
-];
-
-/// 其他系统只内置 kpimg（它是给手机内核用的，与电脑系统无关）；
-/// ksud / kptools 需要用户放一份本机版本，见 [`root_tool`]。
-#[cfg(not(any(
-    windows,
-    all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "macos", target_arch = "x86_64")
-)))]
-const ROOT_TOOLS: &[(&str, &[u8])] = &[
-    ("apatch/kpimg-android", include_bytes!("../resources/root-tools/apatch/kpimg-android") as &[u8]),
-];
 
 /// 外部目录必须包含这些文件才会被采用，否则仍使用内置的完整版本。
 #[cfg(windows)]
@@ -148,10 +63,14 @@ pub fn cache_base_dir() -> PathBuf {
 }
 
 /// 内置工具的释放目录：<缓存目录>/<名称>-<标识>。
-fn cache_dir(prefix: &str, files: &[(&str, &[u8])]) -> PathBuf {
+fn cache_dir(prefix: &str, archive: &Archive) -> PathBuf {
     // 用全部文件的总大小区分版本：内置工具变化后释放到新目录，不会和旧文件混用
-    let key: usize = files.iter().map(|(_, data)| data.len()).sum();
-    cache_base_dir().join(format!("{}-{:x}", prefix, key))
+    cache_base_dir().join(format!("{}-{:x}", prefix, archive.total_size()))
+}
+
+/// 文件已经释放过，且大小一致。
+fn released(path: &Path, size: usize) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.len() == size as u64)
 }
 
 /// 释放出来的文件要能执行（Windows 不需要）。
@@ -171,29 +90,36 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 释放内置工具；已释放且大小一致的文件不会重写（adb 可能正在运行并占用它）。
-fn extract_embedded(prefix: &str, files: &[(&str, &[u8])]) -> Result<PathBuf> {
-    let dir = cache_dir(prefix, files);
+/// 释放内置工具；已释放且大小一致的文件不会重写（adb 可能正在运行并占用它），
+/// 全部都在时也不用解压。
+pub(crate) fn extract_embedded(prefix: &str, archive: &Archive) -> Result<PathBuf> {
+    let dir = cache_dir(prefix, archive);
     fs::create_dir_all(&dir).with_context(|| format!("无法创建工具目录：{:?}", dir))?;
-    for (name, data) in files {
+    for (name, size) in archive.files {
         let path = dir.join(name);
+        if released(&path, *size) {
+            make_executable(&path).with_context(|| format!("无法设置 {} 的执行权限", name))?;
+        }
+    }
+    let complete = archive.files.iter().all(|(name, size)| released(&dir.join(name), *size));
+    for (name, data) in if complete { Vec::new() } else { archive.unpack()? } {
+        let path = dir.join(name);
+        if released(&path, data.len()) {
+            continue;
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
-        }
-        if fs::metadata(&path).map_or(false, |m| m.len() == data.len() as u64) {
-            make_executable(&path).with_context(|| format!("无法设置 {} 的执行权限", name))?;
-            continue;
         }
         // 临时文件按进程和线程区分：多个调用同时释放时互不覆盖
         let file_name = Path::new(name).file_name().map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned());
         let tmp_name = format!("{}.{}-{:?}.part", file_name, std::process::id(), std::thread::current().id()).replace(['(', ')'], "");
         let tmp = path.with_file_name(tmp_name);
-        fs::write(&tmp, data).with_context(|| format!("无法释放 {}", name))?;
+        fs::write(&tmp, &data).with_context(|| format!("无法释放 {}", name))?;
         make_executable(&tmp).with_context(|| format!("无法设置 {} 的执行权限", name))?;
         if let Err(e) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
             // 另一个调用已经写好了同样的文件（或 adb 正在占用它）时不算失败
-            if !fs::metadata(&path).map_or(false, |m| m.len() == data.len() as u64) {
+            if !released(&path, data.len()) {
                 return Err(e).with_context(|| format!("无法释放 {}", name));
             }
         }
@@ -204,7 +130,7 @@ fn extract_embedded(prefix: &str, files: &[(&str, &[u8])]) -> Result<PathBuf> {
 
 /// 返回内置 KernelSU/APatch 修补工具目录。
 pub fn root_tools_dir() -> Result<PathBuf> {
-    extract_embedded("root-tools", ROOT_TOOLS)
+    extract_embedded("root-tools", &embedded::ROOT_TOOLS)
 }
 
 /// 找到一个 Root 修补工具，`rel` 形如 `kernelsu/ksud`（不带 .exe）。
@@ -297,8 +223,8 @@ pub fn tools_dir() -> Result<PathBuf> {
             return Ok(found);
         }
     }
-    if !EMBEDDED.is_empty() {
-        return extract_embedded("platform-tools", EMBEDDED);
+    if !embedded::PLATFORM_TOOLS.is_empty() {
+        return extract_embedded("platform-tools", &embedded::PLATFORM_TOOLS);
     }
     // 没有内置版本：使用系统里安装的 platform-tools
     path_dirs()
@@ -308,7 +234,7 @@ pub fn tools_dir() -> Result<PathBuf> {
 
 /// 返回内置 sgdisk-arm64 的释放目录。
 pub fn sgdisk_dir() -> Result<PathBuf> {
-    extract_embedded("sgdisk-arm64", SGDISK)
+    extract_embedded("sgdisk-arm64", &embedded::SGDISK)
 }
 
 /// 路径是否只含 ASCII 可见字符（没有空格、中文等）。

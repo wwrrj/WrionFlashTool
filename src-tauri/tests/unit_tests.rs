@@ -641,6 +641,37 @@ fn test_usb_driver_extracts_signed_package_intact() {
     assert!(text.contains(r"USB\Class_FF&SubClass_42&Prot_03"));
 }
 
+/// 压缩后放进程序的工具，解压出来必须和 resources 里的原文件逐字节一致。
+#[test]
+fn test_embedded_archives_match_sources() {
+    use wrion_flash_tool_lib::embedded::{Archive, PLATFORM_TOOLS, ROOT_TOOLS, SGDISK, USB_DRIVER};
+    let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let check = |archive: &Archive, dir: &str| {
+        for (name, data) in archive.unpack().unwrap() {
+            let source = std::fs::read(resources.join(dir).join(name)).unwrap();
+            assert!(data == source, "{dir}/{name} 与原文件不一致");
+        }
+    };
+    check(&SGDISK, "sgdisk-arm64");
+    if cfg!(windows) {
+        check(&PLATFORM_TOOLS, "platform-tools");
+        check(&ROOT_TOOLS, "root-tools");
+        check(&USB_DRIVER, "usb-driver");
+        // 只有 64 位版：不带 32 位驱动
+        assert!(USB_DRIVER.files.iter().any(|(name, _)| name.starts_with("amd64/")));
+        assert!(!USB_DRIVER.files.iter().any(|(name, _)| name.starts_with("i386/")));
+        // Root 修补工具必须内置，不联网也能用
+        for name in ["kernelsu/ksud.exe", "apatch/kptools.exe", "apatch/kpimg-android"] {
+            assert!(ROOT_TOOLS.files.iter().any(|(n, _)| *n == name), "没有内置 {name}");
+        }
+    } else {
+        assert!(USB_DRIVER.is_empty());
+    }
+    if cfg!(target_os = "macos") {
+        check(&PLATFORM_TOOLS, "platform-tools-macos");
+    }
+}
+
 #[test]
 fn test_update_version_compare() {
     use wrion_flash_tool_lib::update::{evaluate, parse_version, Manifest};

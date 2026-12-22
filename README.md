@@ -144,7 +144,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 | --- | --- |
 | `frontend/src/` | 向导页面、交互组件、状态与事件订阅 |
 | `src-tauri/src/` | 设备、配置、刷写、分区处理与 Tauri 命令 |
-| `src-tauri/resources/` | 内嵌 platform-tools（Windows / macOS）与 USB 驱动 |
+| `src-tauri/resources/` | 内嵌 platform-tools（Windows / macOS）、Root 修补工具、sgdisk 与 USB 驱动（仅 64 位） |
 | `src-tauri/tests/` | Rust 测试与官方脚本夹具 |
 | `build.ps1` | Windows Release 构建入口 |
 | `build-macos.sh` | macOS 应用构建入口 |

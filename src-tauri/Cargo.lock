@@ -5145,6 +5145,8 @@ version = "2.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "brotli",
+ "brotli-decompressor",
  "byteorder",
  "chrono",
  "ed25519-dalek",
