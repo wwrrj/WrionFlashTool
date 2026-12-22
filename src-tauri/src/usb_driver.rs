@@ -32,10 +32,6 @@ const FILES: &[(&str, &[u8])] = embed![
     "amd64/winusbcoinstaller2.dll",
     "amd64/WUDFUpdate_01009.dll",
     "amd64/NOTICE.txt",
-    "i386/WdfCoInstaller01009.dll",
-    "i386/winusbcoinstaller2.dll",
-    "i386/WUDFUpdate_01009.dll",
-    "i386/NOTICE.txt",
 ];
 
 #[cfg(not(windows))]
