@@ -13,6 +13,7 @@ import { useDevices } from './hooks/useDevices';
 import { useFlashEvents } from './hooks/useFlashEvents';
 import { useRomPackage } from './hooks/useRomPackage';
 import { api, isTauri } from './lib/api';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { errorMessage, formatGiB, modeLabel } from './lib/format';
 import { storage } from './lib/storage';
 import { BoardIdPage } from './pages/BoardIdPage';
@@ -62,6 +63,8 @@ export function App() {
   const [checkError, setCheckError] = useState<string | null>(null);
   /** 预检发现 super 容量不足时的报告，非空即弹出扩容提示。 */
   const [superShort, setSuperShort] = useState<EnvReport | null>(null);
+  /** 最近一次通过的检查结果。有值说明手机正停在 Fastboot。 */
+  const [report, setReport] = useState<EnvReport | null>(null);
   /** 启动时检查到的新版本，非空即弹出更新提示。 */
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
@@ -133,8 +136,13 @@ export function App() {
   const checkDevice = async () => {
     setChecking(true);
     setCheckError(null);
+    setReport(null);
     try {
-      if (await precheck()) setStep('plan');
+      const next = await precheck();
+      if (next) {
+        setReport(next);
+        setStep('plan');
+      }
     } catch (e) {
       const message = errorMessage(e);
       addLog(`[检查失败] ${message}`);
@@ -225,7 +233,12 @@ export function App() {
   };
 
   const agree = () => { storage.setAgreed(); setStep('package'); };
-  const again = () => { setOptions(DEFAULT_OPTIONS); events.resetProgress(); setStep('device'); };
+  const again = () => {
+    setOptions(DEFAULT_OPTIONS);
+    events.resetProgress();
+    setReport(null);
+    setStep('device');
+  };
 
   const device = devices.current;
   const showLogs = () => setLogsOpen(true);
@@ -289,9 +302,9 @@ export function App() {
 
   const railValues = [
     profile ? profile.package_name || profile.display_name : null,
-    device ? `${device.product || '机型待识别'} · ${modeLabel(device.mode)}` : null,
-    options.mode ? (options.mode === 'clean' ? '完整线刷（清空数据）' : '保留数据更新') : null,
-    step === 'done' ? '已完成' : step === 'run' ? (preparing ? '正在预检' : '正在刷入') : null,
+    device ? `${report?.product || device.product || '机型待检查'} · ${report ? 'Fastboot' : modeLabel(device.mode)}` : null,
+    options.mode ? (options.mode === 'clean' ? '全新安装，清空数据' : '升级，保留数据') : null,
+    step === 'done' ? '已完成' : step === 'run' ? (error ? '没有完成' : preparing ? '正在检查' : '正在刷入') : null,
     step === 'done' ? (wipe === 'failed' ? '数据未清除' : '刷入成功') : null,
   ];
 
@@ -299,7 +312,7 @@ export function App() {
     <div className="app">
       <Titlebar busy={busy} />
 
-      {step === 'welcome' ? <WelcomePage onAgree={agree} onShowNotice={profile ? () => setNoticeOpen(true) : undefined} /> : (
+      {step === 'welcome' ? <WelcomePage onAgree={agree} /> : (
       <div className="shell">
       <Sidebar
         step={inTool ? returnStep : step}
@@ -307,7 +320,6 @@ export function App() {
         tools={tools}
         values={railValues}
         locked={busy || checking}
-        logCount={events.logs.length}
         onNavigate={setStep}
         onShowLogs={showLogs}
         onShowNotice={profile ? () => setNoticeOpen(true) : undefined}
@@ -321,12 +333,12 @@ export function App() {
         <DevicePage devices={devices} profile={profile} checking={checking} checkError={checkError} onBack={() => setStep('package')} onCheck={() => void checkDevice()} />
       )}
       {step === 'plan' && profile && (
-        <PlanPage profile={profile} options={options} onChange={patchOptions} onBack={() => setStep('device')} onNext={() => setStep('review')} onOpenExpand={openExpand} />
+        <PlanPage profile={profile} report={report} options={options} onChange={patchOptions} onBack={() => setStep('device')} onNext={() => setStep('review')} onOpenExpand={openExpand} />
       )}
-      {step === 'review' && profile && <ReviewPage profile={profile} device={device} options={options} onBack={() => setStep('plan')} onStart={() => void start()} />}
+      {step === 'review' && profile && <ReviewPage profile={profile} product={report?.product ?? device?.product} options={options} onBack={() => setStep('plan')} onStart={() => void start()} />}
       {step === 'run' && (
         <RunPage
-          preparing={preparing} extraLabel={extraLabel} stage={events.stage} step={events.step} percent={events.percent}
+          preparing={preparing} extraLabel={extraLabel} official={isOfficial} stage={events.stage} step={events.step} percent={events.percent}
           activity={events.activity} startedAt={startedAt} logs={events.logs} onShowLogs={showLogs}
           onInstallDriver={() => events.setDriverMissing({ mode: 'fastbootd', devices: [] })}
         />
@@ -334,7 +346,7 @@ export function App() {
       {step === 'done' && (
         <DonePage
           rebootWanted={options.reboot} rebooted={rebooted} wipe={wipe} wiping={wiping} wipeError={wipeError}
-          onRetryWipe={() => void retryWipe()} onAgain={again} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder}
+          onRetryWipe={() => void retryWipe()} onAgain={again} onClose={() => { if (isTauri()) void getCurrentWindow().close(); }} onShowLogs={showLogs} onOpenLogsFolder={openLogsFolder}
         />
       )}
       {step === 'expand' && profile?.expansion && (

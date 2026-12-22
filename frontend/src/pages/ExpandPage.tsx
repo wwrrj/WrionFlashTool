@@ -188,7 +188,7 @@ export function ExpandPage({ config, logs, onShowLogs, onLog, onBusyChange, onEx
           </section>
         )}
         {errorBox}
-        <div className="callout info">点击“继续刷机”后会回到连接手机，重新检查容量。刷入方式已自动设为“完整线刷”。</div>
+        <div className="callout info">点击“继续刷机”后会回到连接手机，重新检查容量。已自动选好“第一次装这个系统”（完整线刷）。</div>
       </PageFrame>
     ) : (
       <PageFrame

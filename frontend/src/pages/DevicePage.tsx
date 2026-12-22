@@ -1,14 +1,16 @@
-import { ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, Loader2, RefreshCw, ShieldCheck, Smartphone, TriangleAlert, Usb } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, RefreshCw, ShieldCheck, Smartphone, TriangleAlert, Usb } from 'lucide-react';
 import { PageFrame } from '../components/PageFrame';
+import { PhoneAside } from '../components/PhoneMirror';
 import { modeLabel, shortSerial } from '../lib/format';
 import type { useDevices } from '../hooks/useDevices';
 import { useUsbDriver } from '../hooks/useUsbDriver';
-import type { FlashProfile } from '../types';
+import type { DeviceSummary, FlashProfile } from '../types';
 
 interface DevicePageProps {
   devices: ReturnType<typeof useDevices>;
   profile: FlashProfile;
-  /** 正在读取手机信息（机型、Super 容量、防回滚）。 */
+  /** 正在读取手机信息（机型、Super 容量、防回滚、解锁状态）。 */
   checking: boolean;
   checkError: string | null;
   onBack: () => void;
@@ -16,8 +18,14 @@ interface DevicePageProps {
   onCheck: () => void;
 }
 
+type Way = 'on' | 'fastboot';
+
+/** 手机已插上，但还需要用户在手机上操作，工具暂时控制不了它。 */
+const needsAttention = (d?: DeviceSummary) => (d?.mode === 'unauthorized' || d?.mode === 'offline' ? d.mode : null);
+
 export function DevicePage({ devices, profile, checking, checkError, onBack, onCheck }: DevicePageProps) {
   const { devices: list, current, scanning, scanError } = devices;
+  const [way, setWay] = useState<Way>('on');
   const driver = useUsbDriver(list.length === 0 && !checking);
   const missingDriver = driver.needed && (driver.status?.missing_devices.length ?? 0) > 0;
   // FlashProfile 刷机包刷入时要切换到 Fastbootd：它和 Fastboot 是两个 USB 设备，驱动要另外匹配
@@ -25,112 +33,155 @@ export function DevicePage({ devices, profile, checking, checkError, onBack, onC
   const installDriver = () => void driver.install().then(() => devices.scan());
   const matches = (product?: string | null) => !product || profile.codenames.includes(product);
   const mismatch = current ? !matches(current.product) : false;
-  const ready = Boolean(current) && !mismatch;
+  const attention = needsAttention(current);
+  const ready = Boolean(current) && !mismatch && !attention;
+  const inFastboot = current?.mode === 'fastboot' || current?.mode === 'fastbootd';
 
   const hint = checking
     ? '检查期间请勿拔线'
-    : mismatch ? '手机机型与刷机包不匹配' : !current ? '等待连接手机' : undefined;
+    : !current ? '连上手机后就能继续'
+      : attention === 'unauthorized' ? '请先在手机上点“允许”'
+        : attention ? '请重新插拔数据线'
+          : mismatch ? '手机和刷机包对不上' : undefined;
+
+  const aside = checking
+    ? <PhoneAside screen="fastboot" cable="plugged" title="手机会变成这样">黑底橙字是正常的，停着不动也正常。</PhoneAside>
+    : attention === 'unauthorized'
+      ? <PhoneAside screen="usb" cable="plugged" title="在手机上点“允许”">没看到弹窗就解锁屏幕，再重新插一次线。</PhoneAside>
+      : current
+        ? <PhoneAside screen={inFastboot ? 'fastboot' : current.mode === 'recovery' ? 'boot' : 'home'} cable="plugged" title="已连接">{inFastboot ? '手机停在 FASTBOOT 画面，等待下一步。' : '保持亮屏，不用操作手机。'}</PhoneAside>
+        : way === 'on'
+          ? <PhoneAside screen="usb" title="手机会弹出这个">勾选“一律允许”，再点“允许”。</PhoneAside>
+          : <PhoneAside screen="fastboot" title="看到这个就对了">不同手机的画面略有差别。</PhoneAside>;
+
+  const driverResult = (
+    <>
+      {driver.result && <div className="callout info"><CheckCircle2 size={16} /><span>{driver.result.message}{driver.result.reboot_required ? '。' : list.length ? '，可以继续下一步。' : '，请重新插拔数据线。'}</span></div>}
+      {driver.error && <div className="callout danger"><TriangleAlert size={16} /><span className="pre">{driver.error}</span></div>}
+    </>
+  );
 
   return (
-    <PageFrame stepNo={2}
-      title="连接手机"
-      description="用数据线连接手机和电脑，手机开机或处于 Fastboot 模式都可以，工具会自动识别并切换。"
+    <PageFrame
+      title={checking ? '正在检查手机' : attention ? '手机插上了，还差一步' : mismatch ? '这个刷机包不适合这台手机' : list.length ? '找到手机了' : '连接手机'}
+      description={checking
+        ? '正在核对机型、解锁状态和系统分区。这一步只读取信息，不会写入任何内容。'
+        : attention || mismatch ? '手机没有被改动，处理好下面的问题再继续。'
+          : list.length ? '下一步会检查这台手机能不能刷入这个包，只读取信息，不会改动手机。' : '用数据线把手机连到电脑，连好后这里会自动识别。'}
+      aside={aside}
       secondary={<button className="btn" onClick={onBack} disabled={checking}><ArrowLeft size={15} /> 上一步</button>}
       hint={hint}
       primary={<button className="btn primary large" disabled={!ready || checking} onClick={onCheck}>
-        {checking ? <><Loader2 size={16} className="spin" /> 正在检查手机…</> : <>检查手机并继续 <ArrowRight size={17} /></>}
+        {checking ? <><Loader2 size={16} className="spin" /> 正在检查…</> : <>检查手机 <ArrowRight size={17} /></>}
       </button>}
     >
+      {checkError && !checking && <div className="callout danger"><TriangleAlert size={16} /><span className="pre">{checkError}</span></div>}
       {checking ? (
-        <section className="card waiting">
-          <div className="phone-pulse"><Smartphone size={34} /></div>
-          <strong>正在检查手机</strong>
-          <p className="muted">正在读取机型、Super 分区容量和防回滚版本。手机处于开机状态时会自动重启到 Fastboot，这是正常的。</p>
-          <p className="muted">检查只读取信息，不会写入任何内容。</p>
-        </section>
+        <ol className="plain-steps">
+          <li><b>手机可能会自动重启一次</b><span>开机状态的手机会切换到 FASTBOOT 画面，不需要你操作。</span></li>
+          <li><b>读取手机信息</b><span>只读取，不写入。通常不到一分钟，读完自动进入下一步。</span></li>
+        </ol>
       ) : list.length === 0 ? (
-        <section className="card waiting">
-          <div className="phone-pulse"><Smartphone size={34} /></div>
-          <strong>{scanning ? '正在查找手机…' : '还没有找到手机'}</strong>
-          <p className="muted">连接后会自动识别，不需要手动刷新。</p>
-          {missingDriver && !driver.result && (
+        <>
+          <div className="segmented wide" role="group" aria-label="手机现在的状态">
+            <button className={way === 'on' ? 'on' : ''} aria-pressed={way === 'on'} onClick={() => setWay('on')}>手机能正常开机</button>
+            <button className={way === 'fastboot' ? 'on' : ''} aria-pressed={way === 'fastboot'} onClick={() => setWay('fastboot')}>开不了机，或找不到手机</button>
+          </div>
+          {way === 'on' ? (
+            <ol className="plain-steps">
+              <li><b>打开 USB 调试</b><span>小米手机：设置 → 我的设备 → 全部参数与信息，连点“OS 版本”或“MIUI 版本”7 次；再到 更多设置 → 开发者选项，打开“USB 调试”。</span></li>
+              <li><b>插上数据线</b><span>用原装或能传数据的线，直接插电脑，不用扩展坞。</span></li>
+              <li><b>在手机上点“允许”</b><span>解锁屏幕，弹窗出现后点允许，右边就是它的样子。</span></li>
+            </ol>
+          ) : (
+            <ol className="plain-steps">
+              <li><b>把手机关机</b><span>关不掉就长按电源键约 10 秒，等屏幕熄灭。</span></li>
+              <li><b>同时按住 音量下 + 电源键</b><span>看到橙色 FASTBOOT 字样再松手。</span></li>
+              <li><b>插上数据线</b><span>还是找不到，就换一根线或换一个 USB 口。</span></li>
+            </ol>
+          )}
+          <div className="searching"><Loader2 size={15} className="spin" /> 正在等待手机，连上后会自动识别</div>
+          {missingDriver && !driver.result ? (
             <div className="driver-alert">
               <TriangleAlert size={18} />
               <div>
-                <strong>检测到手机，但电脑缺少 USB 驱动</strong>
-                <span>安装后重新插拔数据线即可识别。安装时 Windows 会弹出授权窗口，请点“是”。</span>
+                <strong>手机已插上，但电脑缺少 USB 驱动</strong>
+                <span>安装时 Windows 会弹出授权窗口，请点“是”。装好后重新插拔数据线。</span>
               </div>
               <button className="btn primary" onClick={installDriver} disabled={driver.installing}>
-                {driver.installing ? <><Loader2 size={15} className="spin" /> 正在安装…</> : <><Usb size={15} /> 一键安装驱动</>}
+                {driver.installing ? <><Loader2 size={15} className="spin" /> 正在安装…</> : <><Usb size={15} /> 安装驱动</>}
               </button>
             </div>
-          )}
-          {driver.result && <div className="callout info"><CheckCircle2 size={16} /><span>{driver.result.message}{driver.result.reboot_required ? '。' : '，请重新插拔数据线。'}</span></div>}
-          {driver.error && <div className="callout danger"><TriangleAlert size={16} /><span style={{ whiteSpace: 'pre-wrap' }}>{driver.error}</span></div>}
-          <ol className="steps">
-            <li>用<b>原装或质量好的数据线</b>连接手机和电脑（建议直接插机箱后面的 USB 口）</li>
-            <li>手机保持亮屏开机，或进入 Fastboot 模式</li>
-            <li>首次连接时，手机上若弹出 USB 调试授权，请点“允许”</li>
-          </ol>
-          <details className="tips">
-            <summary><ChevronDown size={14} /> 一直找不到手机？</summary>
-            <ul>
-              <li>小米手机进入 Fastboot：关机后，同时按住 <b>音量下 + 电源键</b>，看到 FASTBOOT 画面后松手</li>
-              <li>换一根数据线或换一个 USB 口；不要使用 USB 扩展坞</li>
-            </ul>
-            {driver.needed && <div className="driver-row">
+          ) : way === 'fastboot' && driver.needed && (
+            <div className="driver-row">
               <ShieldCheck size={16} />
               <span>
                 <strong>Android USB 驱动</strong>
-                <small>{driver.status?.installed ? '这台电脑已安装，ADB 和 Fastboot 都能用' : '电脑识别手机需要它，支持各品牌手机的 ADB 与 Fastboot'}</small>
+                <small>{driver.status?.installed ? '这台电脑已安装' : '电脑靠它识别手机，找不到手机时建议安装'}</small>
               </span>
               <button className="btn small" onClick={installDriver} disabled={driver.installing}>
                 {driver.installing ? <Loader2 size={13} className="spin" /> : null}{driver.status?.installed ? '重新安装' : '安装驱动'}
               </button>
-            </div>}
-          </details>
+            </div>
+          )}
+          {driverResult}
           {scanError && <small className="bad">{scanError}</small>}
-        </section>
+        </>
       ) : (
         <div className="device-list">
           {list.map((d) => {
             const selected = d.serial === current?.serial;
             const ok = matches(d.product);
+            const bad = !ok;
+            const wait = needsAttention(d);
             return (
-              <button key={d.serial} className={`device-card ${selected ? 'selected' : ''} ${ok ? '' : 'bad'}`} onClick={() => devices.setSelectedSerial(d.serial)}>
+              <button key={d.serial} className={`device-card ${selected ? 'selected' : ''} ${bad ? 'bad' : ''}`} aria-pressed={selected} onClick={() => devices.setSelectedSerial(d.serial)}>
                 <span className="device-icon"><Smartphone size={20} /></span>
                 <span className="device-text">
-                  <strong>{d.product || '机型待识别'}</strong>
-                  <small>{modeLabel(d.mode)} · 序列号 {shortSerial(d.serial)}</small>
+                  <strong>{ok && d.product ? profile.display_name : bad && d.product ? d.product : '已连接的手机'}</strong>
+                  <small>{[d.product, modeLabel(d.mode), shortSerial(d.serial)].filter(Boolean).join(' · ')}</small>
                 </span>
-                {ok
-                  ? <span className="badge ok"><CheckCircle2 size={13} /> 与刷机包匹配</span>
-                  : <span className="badge bad"><TriangleAlert size={13} /> 机型不匹配</span>}
+                {/* 读不到机型时不能说“匹配”，留给下一步检查 */}
+                {wait
+                  ? <span className="badge warn"><TriangleAlert size={13} /> {wait === 'unauthorized' ? '等待授权' : '连接不稳定'}</span>
+                  : !d.product
+                    ? <span className="badge">机型待检查</span>
+                    : ok
+                      ? <span className="badge ok"><CheckCircle2 size={13} /> 与刷机包匹配</span>
+                      : <span className="badge bad"><TriangleAlert size={13} /> 机型不匹配</span>}
               </button>
             );
           })}
           <button className="link-btn rescan" onClick={() => void devices.scan()} disabled={scanning}>
             {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} 重新查找
           </button>
+          {attention === 'unauthorized' && (
+            <div className="callout warn"><TriangleAlert size={16} /><span><b>还差一步：在手机上点“允许”。</b>解锁手机屏幕，勾选“一律允许使用这台计算机进行调试”，再点“允许”。点完后这里会自动更新。</span></div>
+          )}
+          {attention === 'offline' && (
+            <div className="callout warn"><TriangleAlert size={16} /><span><b>电脑和手机暂时没有连通。</b>重新插拔数据线，或换一个 USB 口；仍然不行就重启手机再试。</span></div>
+          )}
+          {mismatch && (
+            <div className="callout danger"><TriangleAlert size={16} /><span><b>刷机包不是给这台手机的，不能继续。</b>这台手机是 <b className="mono">{current?.product}</b>，刷机包适用于 <b className="mono">{profile.codenames.join(' / ')}</b>。刷错机型会让手机无法开机，请换成对应的刷机包。</span></div>
+          )}
+          {ready && !inFastboot && (
+            <div className="callout info"><Smartphone size={16} /><span><b>点“检查手机”后，手机会自动重启，</b>屏幕变黑并出现橙色 FASTBOOT 字样。这是正常的，数据不会丢；随时可以让它重启回原来的系统。</span></div>
+          )}
           {suggestDriver && !mismatch && (
-            <div className="driver-alert wide">
-              <TriangleAlert size={18} />
+            <div className="driver-alert">
+              <Usb size={18} />
               <div>
                 <strong>建议先安装 USB 驱动</strong>
-                <span>刷入中途手机会切换到 Fastbootd 模式，电脑需要另一份驱动才能识别它。这台电脑还没有安装本工具自带的驱动，现在装好可以避免中途卡在“等待手机”。</span>
+                <span>刷入中途手机会切换模式，电脑需要这份驱动才能继续识别它。</span>
               </div>
               <button className="btn" onClick={installDriver} disabled={driver.installing}>
-                {driver.installing ? <><Loader2 size={15} className="spin" /> 正在安装…</> : <><Usb size={15} /> 安装驱动</>}
+                {driver.installing ? <><Loader2 size={15} className="spin" /> 正在安装…</> : '安装驱动'}
               </button>
             </div>
           )}
-          {driver.result && <div className="callout info"><CheckCircle2 size={16} /><span>{driver.result.message}{driver.result.reboot_required ? '。' : '，可以继续下一步。'}</span></div>}
-          {driver.error && <div className="callout danger"><TriangleAlert size={16} /><span style={{ whiteSpace: 'pre-wrap' }}>{driver.error}</span></div>}
-          {mismatch && <div className="callout danger"><TriangleAlert size={16} /><span>这台手机是 <b className="mono">{current?.product}</b>，而当前刷机包适用于 <b className="mono">{profile.codenames.join(' / ')}</b>。刷入不匹配的 ROM 可能导致手机无法开机，请更换刷机包或手机。</span></div>}
-          {!mismatch && current?.mode === 'device' && <p className="hint-line">手机目前是开机状态，检查时工具会自动把它重启到 Fastboot 模式。</p>}
+          {driverResult}
         </div>
       )}
-      {checkError && !checking && <div className="callout danger"><TriangleAlert size={16} /><span style={{ whiteSpace: 'pre-wrap' }}>{checkError}</span></div>}
     </PageFrame>
   );
 }

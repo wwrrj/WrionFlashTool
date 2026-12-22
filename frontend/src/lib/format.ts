@@ -37,6 +37,8 @@ export const MODE_LABELS: Record<string, string> = {
   device: '已开机',
   recovery: 'Recovery',
   sideload: 'Sideload',
+  unauthorized: '等待授权',
+  offline: '未连通',
 };
 
 export const modeLabel = (mode?: string) => (mode ? MODE_LABELS[mode] ?? mode : '未连接');

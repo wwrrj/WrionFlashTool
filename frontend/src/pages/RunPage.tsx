@@ -3,6 +3,7 @@ import { Clock, Layers, Loader2, ScrollText, ShieldAlert, Usb } from 'lucide-rea
 import { DetailReveal } from '../components/ActivityDetail';
 import { Reveal, SwapText } from '../components/Motion';
 import { PageFrame } from '../components/PageFrame';
+import { PhoneAside } from '../components/PhoneMirror';
 import { ProgressBar } from '../components/ProgressBar';
 import { LogButton } from '../components/LogButton';
 import { StepTimeline } from '../components/StepTimeline';
@@ -18,6 +19,8 @@ import type { FlashStageEvent, FlashStepEvent } from '../types';
 interface RunPageProps {
   preparing: boolean;
   extraLabel: string | null;
+  /** 小米官方包全程在 Fastboot 里刷入，不会切换到 Fastbootd。 */
+  official: boolean;
   stage: FlashStageEvent | null;
   /** 逐条执行的进度：官方包的每条命令，或 FlashProfile 包的每个动态分区。 */
   step: FlashStepEvent | null;
@@ -42,7 +45,7 @@ const ACTIVITY_REFRESH_MS = 400;
 /** 这么久既没有新的进度事件，也没有新的日志，就认为可能卡住了，引导用户查看日志。 */
 const STALL_MS = 60_000;
 
-export function RunPage({ preparing, extraLabel, stage, step, percent, activity: liveActivity, startedAt, logs, onShowLogs, onInstallDriver }: RunPageProps) {
+export function RunPage({ preparing, extraLabel, official, stage, step, percent, activity: liveActivity, startedAt, logs, onShowLogs, onInstallDriver }: RunPageProps) {
   const activity = useSteady(liveActivity, ACTIVITY_REFRESH_MS);
   const now = useNow(true);
   const current = stage?.stage ?? 0;
@@ -53,7 +56,8 @@ export function RunPage({ preparing, extraLabel, stage, step, percent, activity:
   const value = preparing ? 2 : finished ? 100 : Math.max(3, percent ?? byStage);
   const stepDetail = useSteady(step ? `${step.label}（${step.index}/${step.total}）` : null, ACTIVITY_REFRESH_MS);
 
-  const title = extraLabel ?? (preparing ? '正在检查手机…' : '正在刷入，请耐心等待');
+  const title = extraLabel ?? (preparing ? '开始前再检查一次' : '正在刷入，请耐心等待');
+  const inFastbootd = !official && current === 4;
   const stepTime = activity ? now - activity.since : 0;
   const nowText = activity?.text ?? (preparing ? '正在读取手机信息…' : extraLabel ?? '正在准备…');
   const slowWait = running && Boolean(activity?.waiting) && stepTime > SLOW_WAIT_MS;
@@ -80,12 +84,16 @@ export function RunPage({ preparing, extraLabel, stage, step, percent, activity:
 
   return (
     <PageFrame
-      stepNo={4}
       title={title}
-      description="整个过程通常需要十几分钟，取决于电脑和数据线速度。"
+      description="通常需要十几分钟。电脑不会自动睡眠，笔记本请不要合盖。"
+      aside={
+        <PhoneAside screen={inFastbootd ? 'fastbootd' : 'fastboot'} cable={preparing ? 'plugged' : 'flowing'} title="手机现在大概这样">
+          {inFastbootd ? '画面会自己切换，也可能短暂黑屏，都是正常的。' : '停在这个画面不动是正常的。'}
+        </PhoneAside>
+      }
       headAction={<LogButton count={logs.length} attention={stalled} onClick={onShowLogs} />}
     >
-      <div className="callout warn strong"><ShieldAlert size={17} /><span><b>请勿拔出数据线，也不要操作手机。</b>屏幕出现 Fastboot 或重启都是正常现象。</span></div>
+      <div className="callout warn strong"><ShieldAlert size={17} /><span><b>不要拔线，也不要按手机上的任何按键。</b></span></div>
       <section className="card">
         <ProgressBar
           percent={value}

@@ -7,9 +7,9 @@
   --faint: #9ca3af;
   --line: #e4e6ea;
   --line-soft: #eef0f2;
-  --canvas: #f3f4f6;
+  --canvas: #eff1f0;
   --surface: #ffffff;
-  --surface-soft: #f8f9fa;
+  --surface-soft: #f7f8f7;
 
   --primary: #111318;
   --primary-hover: #2a2d33;
@@ -20,15 +20,13 @@
   --danger-active: #991b1b;
   --danger-soft: #fef2f2;
   --danger-line: #fbd5d5;
-  --success: #059669;
-  --success-soft: #ecfdf5;
-  --success-line: #bbf0d8;
+  /* 绿 / 橙 / 红只用来表示手机的安危：没被改动或已完成 / 正在写入或需要留意 / 会删除数据或已中断 */
+  --success: #047857;
+  --success-soft: #eaf6f0;
+  --success-line: #bfe3d2;
   --warn: #b45309;
   --warn-soft: #fffbeb;
   --warn-line: #fde7b0;
-  --info: #1d4ed8;
-  --info-soft: #eff6ff;
-  --info-line: #cfe0fd;
 
   /* 圆角层级：小元素 6 · 按钮/输入框/列表项 8 · 卡片 12 · 弹窗 16 */
   --r-sm: 6px;
@@ -38,6 +36,7 @@
   --shadow-pop: 0 24px 64px rgb(15 23 42 / 22%);
 
   --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, "JetBrains Mono", ui-monospace, monospace;
 
   font-family: var(--font);
@@ -57,8 +56,9 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 button:disabled { cursor: not-allowed; }
 input, select { user-select: text; }
-:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 p, h1, h2, h3, h4, ol, ul, dl, dd, pre { margin: 0; }
+p, li, span { text-wrap: pretty; }
 /* 字重只用 400 / 500 / 600 */
 b, strong { font-weight: 600; }
 

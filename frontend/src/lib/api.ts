@@ -301,8 +301,14 @@ export const api = {
     if (isTauri()) return invoke('scan_devices', {});
     await wait(300);
     // 预览时地址栏带 ?devices=none 可模拟没有连接手机
-    if (new URLSearchParams(window.location.search).get('devices') === 'none') return [];
-    return [{ serial: 'PREVIEW0123456789', mode: 'fastboot', product: 'shennong' }];
+    // ?devices=on / unauthorized / offline / mismatch / ported 模拟开机、未授权、未连通、机型不匹配
+    const scenario = previewQuery('devices');
+    if (scenario === 'none') return [];
+    const serial = 'PREVIEW0123456789';
+    if (scenario === 'unauthorized' || scenario === 'offline') return [{ serial, mode: scenario }];
+    if (scenario === 'on') return [{ serial, mode: 'device', product: 'shennong' }];
+    if (scenario === 'mismatch') return [{ serial, mode: 'fastboot', product: 'houji' }];
+    return [{ serial, mode: 'fastboot', product: 'shennong' }];
   },
 
   inspectPackage: async (zipPath: string): Promise<PackageInfo> => {

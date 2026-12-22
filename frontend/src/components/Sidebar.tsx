@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { BookOpen, Check, ChevronRight, Copy, Loader2, ScrollText } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, Copy, Loader2, ScrollText } from 'lucide-react';
+import { storage } from '../lib/storage';
 import { WIZARD_STEPS } from '../wizard';
 import type { Step } from '../wizard';
 
-/** 左侧固定显示的工具入口。 */
+/** 侧栏里的进阶工具入口。 */
 export interface SidebarTool {
   key: string;
   label: string;
@@ -23,7 +24,6 @@ interface SidebarProps {
   values: (string | null)[];
   /** 刷入进行中时锁定导航。 */
   locked: boolean;
-  logCount: number;
   onNavigate: (step: Step) => void;
   onShowLogs: () => void;
   onShowNotice?: () => void;
@@ -33,11 +33,18 @@ interface SidebarProps {
   tools: SidebarTool[];
 }
 
-export function Sidebar({ step, values, locked, logCount, onNavigate, onShowLogs, onShowNotice, qqGroup, toolActive, tools }: SidebarProps) {
+export function Sidebar({ step, values, locked, onNavigate, onShowLogs, onShowNotice, qqGroup, toolActive, tools }: SidebarProps) {
   const [copied, setCopied] = useState(false);
+  // 新手用不到这些工具，默认收起；展开过就记住
+  const [toolsOpen, setToolsOpen] = useState(() => storage.toolsOpen());
+  const showTools = toolsOpen || Boolean(toolActive);
   // 完成页上所有步骤都显示为已完成
   const current = step === 'done' ? WIZARD_STEPS.length : WIZARD_STEPS.findIndex((s) => s.id.includes(step));
-  const total = WIZARD_STEPS.length;
+
+  const toggleTools = () => {
+    storage.setToolsOpen(!showTools);
+    setToolsOpen(!showTools);
+  };
 
   const copyQQ = async () => {
     if (!qqGroup) return;
@@ -50,57 +57,54 @@ export function Sidebar({ step, values, locked, logCount, onNavigate, onShowLogs
 
   return (
     <aside className="rail">
-      <div className="rail-head">
-        <span>刷机进度</span>
-        <b>{Math.max(current, 0)} / {total}</b>
-      </div>
-      <div className="rail-meter"><span style={{ width: `${(Math.max(current, 0) / total) * 100}%` }} /></div>
+      <div className="rail-scroll">
+        <ol className="rail-steps">
+          {WIZARD_STEPS.map((s, i) => {
+            const done = i < current;
+            // 在工具页里时，当前步骤只是“暂离”，点击即可返回
+            const paused = Boolean(toolActive) && i === current;
+            const active = i === current && !toolActive;
+            const clickable = !locked && step !== 'done' && (done || paused);
+            const state = done ? 'done' : active ? 'active' : paused ? 'paused' : 'todo';
+            const value = values[i] ?? (paused ? '点击返回' : null);
+            return (
+              <li key={s.label} className={state}>
+                <button className="rail-step" disabled={!clickable} onClick={() => onNavigate(s.id[0])} aria-current={active ? 'step' : undefined}>
+                  <span className="rail-dot">
+                    {done ? <Check size={12} strokeWidth={3} /> : active && locked ? <Loader2 size={12} className="spin" /> : i + 1}
+                  </span>
+                  <span className="rail-text">
+                    <strong>{s.label}</strong>
+                    {value && <small title={value}>{value}</small>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
 
-      <ol className="rail-steps">
-        {WIZARD_STEPS.map((s, i) => {
-          const done = i < current;
-          // 在工具页里时，当前步骤只是“暂离”，点击即可返回
-          const paused = Boolean(toolActive) && i === current;
-          const active = i === current && !toolActive;
-          const clickable = !locked && step !== 'done' && (done || paused);
-          const state = done ? 'done' : active ? 'active' : paused ? 'paused' : 'todo';
-          return (
-            <li key={s.label} className={state}>
-              <button className="rail-step" disabled={!clickable} onClick={() => onNavigate(s.id[0])} aria-current={active ? 'step' : undefined}>
-                <span className="rail-dot">
-                  {done ? <Check size={11} strokeWidth={3.2} /> : active && locked ? <Loader2 size={12} className="spin" /> : i + 1}
-                </span>
-                <span className="rail-text">
-                  <strong>{s.label}</strong>
-                  <small title={values[i] ?? undefined}>{values[i] ?? (done ? '已完成' : active ? '进行中' : paused ? '点击返回' : '未开始')}</small>
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-
-      <div className="rail-group">
-        <span className="rail-label">工具</span>
-        {tools.map((tool) => (
-          <button
-            key={tool.key}
-            className={`rail-tool ${tool.active ? 'active' : ''}`}
-            onClick={tool.onOpen}
-            disabled={locked || Boolean(tool.unavailable)}
-            title={tool.unavailable}
-          >
-            <span className={`rail-tool-icon ${tool.key}`}>{tool.icon}</span>
-            <span className="rail-tool-text"><strong>{tool.label}</strong><small>{tool.unavailable ?? tool.hint}</small></span>
-            <ChevronRight size={15} className="rail-tool-arrow" />
+        <div className="rail-group">
+          <button className="rail-toggle" onClick={toggleTools} aria-expanded={showTools} disabled={Boolean(toolActive)}>
+            进阶工具 <ChevronDown size={14} className={showTools ? 'open' : ''} />
           </button>
-        ))}
+          {showTools && tools.map((tool) => (
+            <button
+              key={tool.key}
+              className={`rail-tool ${tool.active ? 'active' : ''}`}
+              onClick={tool.onOpen}
+              disabled={locked || Boolean(tool.unavailable)}
+              title={tool.unavailable ?? tool.hint}
+            >
+              {tool.icon}<span>{tool.label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="rail-foot">
         <div className="rail-actions">
-          {onShowNotice && <button onClick={onShowNotice}><BookOpen size={14} /> 须知</button>}
-          <button onClick={onShowLogs}><ScrollText size={14} /> 日志{logCount > 0 && <em>{logCount > 999 ? '999+' : logCount}</em>}</button>
+          {onShowNotice && <button onClick={onShowNotice} title="刷机包作者写的说明"><BookOpen size={14} /> 须知</button>}
+          <button onClick={onShowLogs}><ScrollText size={14} /> 日志</button>
         </div>
         {qqGroup && (
           <button className="rail-qq" onClick={() => void copyQQ()} title="点击复制群号">

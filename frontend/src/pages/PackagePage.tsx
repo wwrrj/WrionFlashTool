@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  ArrowRight, BookOpen, CheckCircle2, FileArchive, Folder, FolderOpen, Loader2, PackageCheck, TriangleAlert, UploadCloud,
+  ArrowRight, BookOpen, CheckCircle2, ChevronDown, FileArchive, Folder, FolderOpen, Loader2, PackageCheck, TriangleAlert, UploadCloud,
 } from 'lucide-react';
 import { PageFrame } from '../components/PageFrame';
 import { ProgressBar } from '../components/ProgressBar';
@@ -110,10 +110,10 @@ export function PackagePage({ pkg, profile, profileError, onNext, onShowNotice }
             ? <><Loader2 size={30} className="spin" /><strong>正在读取刷机包…</strong><small>大文件可能需要几秒</small></>
             : <>
                 <UploadCloud size={32} />
-                <strong>把刷机包拖到这里</strong>
-                <small>支持 FlashProfile 刷机包（含 flash_profile.toml，.zip 或已解压的文件夹），也支持小米官方线刷包文件夹（含 flash_all.bat）。</small>
+                <strong>把下载好的刷机包拖到这里</strong>
+                <small>一般是一个几 GB 的 .zip 文件，不用自己解压</small>
                 <div className="dropzone-actions">
-                  <button className="btn primary" onClick={() => void browseZip()}><FileArchive size={15} /> 选择 .zip 刷机包</button>
+                  <button className="btn primary" onClick={() => void browseZip()}><FileArchive size={15} /> 选择 .zip 文件</button>
                   <button className="btn" onClick={() => void browseDir()}><Folder size={15} /> 选择已解压的文件夹</button>
                 </div>
               </>}
@@ -126,15 +126,23 @@ export function PackagePage({ pkg, profile, profileError, onNext, onShowNotice }
           </button>
         )}
         {profile && <button className="link-btn" onClick={() => setChanging(false)}>返回当前刷机包</button>}
+        <details className="tips">
+          <summary><ChevronDown size={14} /> 支持哪些刷机包？</summary>
+          <ul>
+            <li>包内带有 flash_profile.toml 的刷机包：直接选 .zip，或选解压后的文件夹</li>
+            <li>小米官方线刷包：先解压，再选含有 flash_all.bat 的那个文件夹</li>
+            <li>卡刷包（在手机系统更新里安装的那种）不能用在这里</li>
+          </ul>
+        </details>
         {!profile && profileError && !profileError.includes('未找到') && !error && <div className="callout danger"><TriangleAlert size={16} /><span>{profileError}</span></div>}
       </>
     );
   }
 
   return (
-    <PageFrame stepNo={1}
-      title="选择刷机包"
-      description="选择 FlashProfile 刷机包（.zip 或已解压的文件夹），或小米官方线刷包文件夹。工具会自动识别并读取刷机配置。"
+    <PageFrame
+      title={showCurrent ? '刷机包准备好了' : '选择刷机包'}
+      description={showCurrent ? '核对一下，适用机型应该和你的手机一致。' : '就是你下载的新系统文件。选错也没关系，工具会核对它是不是给你手机的。'}
       primary={showCurrent ? <button className="btn primary large" onClick={onNext}>下一步：连接手机 <ArrowRight size={17} /></button> : undefined}
     >
       {body}

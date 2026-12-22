@@ -1,37 +1,34 @@
 import type { ReactNode } from 'react';
 
 interface PageFrameProps {
-  /** 第几大步（1–5），用于标题上方的“第 N 步”提示。 */
-  stepNo?: number;
   title: string;
   description?: string;
   children: ReactNode;
+  /** 正文右侧的说明栏，一般放手机示意图。 */
+  aside?: ReactNode;
   /** 左下角次要操作（返回等）。 */
   secondary?: ReactNode;
   /** 右下角主操作。 */
   primary?: ReactNode;
   /** 底栏提示文字，例如为什么不能继续。 */
   hint?: ReactNode;
-  /** 标题区右上角的小操作（例如日志入口）。 */
+  /** 标题右侧的小操作（例如日志入口）。 */
   headAction?: ReactNode;
 }
 
-export function PageFrame({ stepNo, title, description, children, secondary, primary, hint, headAction }: PageFrameProps) {
+export function PageFrame({ title, description, children, aside, secondary, primary, hint, headAction }: PageFrameProps) {
   return (
     <main className="page">
       <div className="page-scroll">
-        <div className="page-inner">
-          <div className="page-head">
-            {(stepNo || headAction) && (
-              <div className="page-head-top">
-                {stepNo ? <span className="eyebrow">第 {stepNo} 步 · 共 5 步</span> : <span />}
-                {headAction}
-              </div>
-            )}
-            <h1>{title}</h1>
-            {description && <p>{description}</p>}
+        <div className={`page-inner ${aside ? 'with-aside' : ''}`}>
+          <div className="page-main">
+            <div className="page-head">
+              <div className="page-head-top"><h1>{title}</h1>{headAction}</div>
+              {description && <p>{description}</p>}
+            </div>
+            {children}
           </div>
-          {children}
+          {aside && <aside className="page-aside">{aside}</aside>}
         </div>
       </div>
       {(secondary || primary || hint) && (
