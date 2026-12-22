@@ -590,6 +590,7 @@ pub async fn apply_expand_cmd(
     let mut session = ExpandSession::new(profile, logger).map_err(|e| e.to_string())?;
 
     let backup_dir = tokio::task::spawn_blocking(move || {
+        let _awake = KeepAwake::new();
         session.begin("apply", APPLY_STEPS);
         // 读取方案时已经进入选定的 Recovery，还在里面就不再重复刷入
         session.ensure_recovery(&recovery.unwrap_or_default(), true)?;
@@ -650,6 +651,7 @@ pub async fn restore_backup_cmd(
     let b_path = PathBuf::from(backup_path);
 
     tokio::task::spawn_blocking(move || {
+        let _awake = KeepAwake::new();
         session.begin("restore", RESTORE_STEPS);
         session.restore_official(&b_path, &recovery.unwrap_or_default())?;
         session.finish();
