@@ -322,6 +322,8 @@ export function App() {
   const inFastboot = step === 'device'
     ? device?.mode === 'fastboot' || device?.mode === 'fastbootd'
     : Boolean(report);
+  /** 系统报告的机型和刷机包对不上，但还没有经过 Bootloader 核对，不能当成真实机型显示。 */
+  const modelUnsure = Boolean(device?.product && !device.model_certain && profile && !profile.codenames.includes(device.product));
   const canLeave = !touched && inFastboot && !busy && !checking && !inTool && (step === 'device' || step === 'plan' || step === 'review');
 
   const safety: Safety = (() => {
@@ -379,7 +381,7 @@ export function App() {
 
   const railValues = [
     profile ? profile.package_name || profile.display_name : null,
-    device ? `${report?.product || device.product || '机型待检查'} · ${report ? 'Fastboot' : modeLabel(device.mode)}` : null,
+    device ? `${report?.product || (modelUnsure ? null : device.product) || '机型待检查'} · ${report ? 'Fastboot' : modeLabel(device.mode)}` : null,
     options.mode ? (options.mode === 'clean' ? '全新安装，清空数据' : '升级，保留数据') : null,
     step === 'done' ? '已完成' : step === 'run' ? (error ? '没有完成' : preparing ? '正在检查' : '正在刷入') : null,
     step === 'done' ? (wipe === 'failed' ? '数据未清除' : '刷入成功') : null,

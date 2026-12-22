@@ -5,6 +5,7 @@ use tauri::{AppHandle, command};
 use crate::config::{load_profile, resolve_profile_path, FlashProfile};
 use crate::device::{DeviceSession, EnvReport};
 use crate::expand::{ExpandPlan, ExpandSession, APPLY_STEPS, FLASH_REC_STEPS, PLAN_STEPS, RESTORE_STEPS};
+use crate::model;
 use crate::flash::{execute_flash_pipeline, gather_environment as flash_gather_env, wipe_userdata, FlashResult, WipeOutcome};
 use crate::idflash::run_id_flash;
 use crate::logger::Logger;
@@ -115,6 +116,9 @@ pub struct DeviceSummary {
     pub serial: String,
     pub mode: String, // "fastboot" | "fastbootd" | "recovery" | "device"
     pub product: Option<String>,
+    /// 机型来自 Bootloader，可以据此判定是否匹配。开机状态和 fastbootd 的机型会被第三方系统改掉，
+    /// 对不上时只能提示，由“检查手机”重启到 Bootloader 核对。
+    pub model_certain: bool,
 }
 
 fn startup_official_root() -> Option<PathBuf> {
@@ -180,13 +184,14 @@ pub async fn scan_devices(rom_root: Option<String>) -> Result<Vec<DeviceSummary>
                 serial: s,
                 mode: if is_us { "fastbootd".to_string() } else { "fastboot".to_string() },
                 product: prod,
+                model_certain: !is_us,
             });
         }
     }
 
     if let Ok(adb_devs) = session.list_adb_devices() {
         for d in adb_devs {
-            let product = if matches!(d.state.as_str(), "device" | "recovery") {
+            let model = if matches!(d.state.as_str(), "device" | "recovery") {
                 let mut adb_session = DeviceSession::new(
                     profile.fastboot(),
                     profile.adb(),
@@ -195,19 +200,17 @@ pub async fn scan_devices(rom_root: Option<String>) -> Result<Vec<DeviceSummary>
                 );
                 adb_session.serial = Some(d.serial.clone());
                 adb_session
-                    .run_adb(&["shell", "getprop", "ro.product.device"], None, true)
-                    .ok()
-                    .and_then(|result| result.stdout.lines().find_map(|line| {
-                        let value = line.trim();
-                        (!value.is_empty()).then(|| value.to_string())
-                    }))
+                    .run_adb(&["shell", &model::probe_command()], None, true)
+                    .map(|result| model::resolve_props(&result.stdout, &profile.codenames))
+                    .unwrap_or(model::PropModel::Unknown)
             } else {
-                None
+                model::PropModel::Unknown
             };
             list.push(DeviceSummary {
                 serial: d.serial,
                 mode: d.state,
-                product,
+                product: model.name().map(str::to_string),
+                model_certain: false,
             });
         }
     }

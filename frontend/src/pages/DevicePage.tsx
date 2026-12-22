@@ -35,7 +35,9 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
   const suggestDriver = driver.needed && profile.kind !== 'official' && driver.status?.installed === false && !driver.result;
   const installDriver = () => void driver.install().then(() => devices.scan());
   const matches = (product?: string | null) => !product || profile.codenames.includes(product);
-  const mismatch = current ? !matches(current.product) : false;
+  // 只有 Bootloader 报告的机型才能判定“不匹配”；系统里的机型会被 ColorOS 等第三方系统改掉
+  const mismatch = current ? !matches(current.product) && Boolean(current.model_certain) : false;
+  const unsure = current ? !matches(current.product) && !current.model_certain : false;
   const attention = needsAttention(current);
   const ready = Boolean(current) && !mismatch && !attention;
   const inFastboot = current?.mode === 'fastboot' || current?.mode === 'fastbootd';
@@ -143,7 +145,7 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
           {list.map((d) => {
             const selected = d.serial === current?.serial;
             const ok = matches(d.product);
-            const bad = !ok;
+            const bad = !ok && Boolean(d.model_certain);
             const wait = needsAttention(d);
             return (
               <button key={d.serial} className={`device-card ${selected ? 'selected' : ''} ${bad ? 'bad' : ''}`} aria-pressed={selected} onClick={() => devices.setSelectedSerial(d.serial)}>
@@ -155,7 +157,7 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
                 {/* 读不到机型时不能说“匹配”，留给下一步检查 */}
                 {wait
                   ? <span className="badge warn"><TriangleAlert size={13} /> {wait === 'unauthorized' ? '等待授权' : '连接不稳定'}</span>
-                  : !d.product
+                  : !d.product || (!ok && !bad)
                     ? <span className="badge">机型待检查</span>
                     : ok
                       ? <span className="badge ok"><CheckCircle2 size={13} /> 与刷机包匹配</span>
@@ -171,6 +173,9 @@ export function DevicePage({ devices, profile, checking, checkError, leaveNote, 
           )}
           {attention === 'offline' && (
             <div className="callout warn"><TriangleAlert size={16} /><span><b>电脑和手机暂时没有连通。</b>重新插拔数据线，或换一个 USB 口；仍然不行就重启手机再试。</span></div>
+          )}
+          {unsure && !attention && (
+            <div className="callout warn"><TriangleAlert size={16} /><span><b>手机现在的系统报告机型为 <span className="mono">{current?.product}</span>，和刷机包不一致。</b>刷过 ColorOS 等第三方系统后这是正常的，可以继续：点“检查手机”会核对真实机型，对不上就不会刷入。</span></div>
           )}
           {mismatch && (
             <div className="callout danger"><TriangleAlert size={16} /><span><b>刷机包不是给这台手机的，不能继续。</b>这台手机是 <b className="mono">{current?.product}</b>，刷机包适用于 <b className="mono">{profile.codenames.join(' / ')}</b>。刷错机型会让手机无法开机，请换成对应的刷机包。</span></div>

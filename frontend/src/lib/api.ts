@@ -305,14 +305,15 @@ export const api = {
     if (isTauri()) return invoke('scan_devices', {});
     await wait(300);
     // 预览时地址栏带 ?devices=none 可模拟没有连接手机
-    // ?devices=on / unauthorized / offline / mismatch / ported 模拟开机、未授权、未连通、机型不匹配
+    // ?devices=on / unauthorized / offline / mismatch / ported 模拟开机、未授权、未连通、机型不匹配、刷了第三方系统
     const scenario = previewQuery('devices');
     if (scenario === 'none') return [];
     const serial = 'PREVIEW0123456789';
     if (scenario === 'unauthorized' || scenario === 'offline') return [{ serial, mode: scenario }];
     if (scenario === 'on') return [{ serial, mode: 'device', product: 'shennong' }];
-    if (scenario === 'mismatch') return [{ serial, mode: 'fastboot', product: 'houji' }];
-    return [{ serial, mode: 'fastboot', product: 'shennong' }];
+    if (scenario === 'mismatch') return [{ serial, mode: 'fastboot', product: 'houji', model_certain: true }];
+    if (scenario === 'ported') return [{ serial, mode: 'device', product: 'PLK110', model_certain: false }];
+    return [{ serial, mode: 'fastboot', product: 'shennong', model_certain: true }];
   },
 
   inspectPackage: async (zipPath: string): Promise<PackageInfo> => {

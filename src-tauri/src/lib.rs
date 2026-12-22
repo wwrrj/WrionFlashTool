@@ -4,6 +4,7 @@ pub mod sparse;
 pub mod logger;
 pub mod package;
 pub mod device;
+pub mod model;
 pub mod flash;
 pub mod rootflash;
 pub mod rootpatch;

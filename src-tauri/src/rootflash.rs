@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use crate::config::FlashProfile;
 use crate::device::{parse_size, DeviceSession};
 use crate::flash::flash_image;
@@ -54,14 +54,14 @@ fn query_partition_size(session: &DeviceSession, target: &str) -> Result<u64> {
 pub fn prepare_root_flash(profile: Option<&FlashProfile>, session: &mut DeviceSession) -> Result<()> {
     let chosen_serial = session.serial.clone();
     session.select_device(chosen_serial.as_deref())?;
-    let product = session.getvar("product", false)?
-        .ok_or_else(|| anyhow!("无法读取机型 product 代号"))?;
     match profile {
-        Some(profile) if !profile.codenames.iter().any(|c| c == &product) => {
-            bail!("机型不匹配：检测到 {}，支持：{}", product, profile.codenames.join(", "));
+        Some(profile) => {
+            crate::model::confirm_model(session, &profile.codenames)?;
         }
-        Some(_) => {}
-        None => session.logger.write(&format!("  未使用刷机包，跳过机型校验（手机：{}）", product)),
+        None => {
+            let product = session.getvar("product", true)?.unwrap_or_else(|| "未知".to_string());
+            session.logger.write(&format!("  未使用刷机包，跳过机型校验（手机：{}）", product));
+        }
     }
 
     let is_us = session.getvar("is-userspace", true)?.unwrap_or_default().to_lowercase() == "yes";

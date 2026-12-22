@@ -47,6 +47,10 @@ ROM/
 
 仅在 ROM 配置显式启用时可用。扩容前备份 GPT，备份校验通过后才修改分区。恢复时核对备份结构、磁盘与机型，并在完成后检查分区范围。
 
+### 机型核对
+
+第三方系统会改掉系统属性和 Fastbootd 报告的机型。工具以 Bootloader 的 `getvar product` 为准；开机状态读取 `ro.boot.hardware.sku`，其次是 odm / vendor 属性，对不上时重启到 Bootloader 再核对。
+
 ## 从源码构建
 
 Windows 构建需要 Windows 10 或更高版本、WebView2 Runtime，以及：

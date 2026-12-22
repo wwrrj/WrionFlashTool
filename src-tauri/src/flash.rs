@@ -248,17 +248,7 @@ pub fn gather_environment(
     chosen_serial: Option<&str>,
 ) -> Result<EnvReport> {
     let serial = session.select_device(chosen_serial)?;
-    let product = session
-        .getvar("product", false)?
-        .ok_or_else(|| anyhow!("无法读取 product 代号"))?;
-
-    if !profile.codenames.iter().any(|c| c == &product) {
-        bail!(
-            "机型不匹配：检测到 {}，本包仅支持：{}",
-            product,
-            profile.codenames.join(", ")
-        );
-    }
+    let product = crate::model::confirm_model(session, &profile.codenames)?;
 
     let size_text = session
         .getvar("partition-size:super", false)?

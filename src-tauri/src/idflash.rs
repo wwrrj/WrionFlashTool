@@ -269,16 +269,7 @@ pub fn run_id_flash(
     let chosen_serial = session.serial.clone();
     session.select_device(chosen_serial.as_deref())?;
     mark(session, "校验机型");
-    let product = session
-        .getvar("product", false)?
-        .ok_or_else(|| anyhow!("无法读取机型 product 代号"))?;
-    if !profile.codenames.iter().any(|c| c == &product) {
-        bail!(
-            "机型不匹配：检测到 {}，支持：{}",
-            product,
-            profile.codenames.join(", ")
-        );
-    }
+    crate::model::confirm_model(session, &profile.codenames)?;
 
     mark(session, "进入 Fastbootd");
     ensure_fastbootd(session)?;

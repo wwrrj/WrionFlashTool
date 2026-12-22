@@ -80,6 +80,8 @@ export interface DeviceSummary {
   serial: string;
   mode: string;
   product?: string;
+  /** 机型由 Bootloader 报告，可以据此判定是否匹配；开机状态和 Fastbootd 的机型会被第三方系统改掉 */
+  model_certain?: boolean;
 }
 
 export interface EnvReport {
