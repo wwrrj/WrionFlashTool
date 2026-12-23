@@ -21,8 +21,8 @@
       "layers": [
         {
           "glass": true,
-          "image-name": "w-glyph.svg",
-          "name": "WrionMonogram"
+          "image-name": "bolt.svg",
+          "name": "FlashBolt"
         }
       ],
       "shadow": {

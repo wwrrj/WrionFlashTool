@@ -39,7 +39,11 @@ cargo install tauri-cli --version '^2' --locked
 ./build-macos.sh --universal  # Apple Silicon + Intel，需先 rustup target add x86_64-apple-darwin aarch64-apple-darwin
 ```
 
-产物为 `dist/WrionFlashTool.app` 和 dmg。图标源文件是 `src-tauri/icons/AppIcon.icon`；安装了 Xcode 时，脚本会用 `xcrun actool` 编译它。
+产物为 `dist/WrionFlashTool.app` 和 dmg。macOS 的图标源文件是 `src-tauri/icons/AppIcon.icon`；安装了 Xcode 时，脚本会用 `xcrun actool` 编译它。
+
+### 图标
+
+Windows 图标的源文件是 `src-tauri/icons/icon.svg`（大于 64 px）和 `icon-small.svg`（64 px 及以下），`icon.ico` 和各个 PNG 由它们生成。
 
 ### 内嵌工具
 

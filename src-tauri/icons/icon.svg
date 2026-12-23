@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" data-snap="612">
+  <!-- Wrion FlashTool: the same two interlocked halves, as a bolt -->
+  <defs>
+    <linearGradient id="fb" gradientUnits="userSpaceOnUse" x1="860" y1="30" x2="512" y2="994"><stop offset="0" stop-color="#FF8420"/><stop offset="0.6" stop-color="#EE5E10"/><stop offset="1" stop-color="#D9430A"/></linearGradient>
+    <linearGradient id="ff" gradientUnits="userSpaceOnUse" x1="164" y1="30" x2="512" y2="994"><stop offset="0" stop-color="#FFD35A"/><stop offset="0.6" stop-color="#FFB02E"/><stop offset="1" stop-color="#FF9D14"/></linearGradient>
+    <linearGradient id="fe" gradientUnits="userSpaceOnUse" x1="0" y1="30" x2="0" y2="994"><stop offset="0" stop-color="rgba(255,255,255,0.5)"/><stop offset="0.5" stop-color="rgba(255,255,255,0)"/></linearGradient>
+    <clipPath id="fcb"><path d="M384.3 829.8A48 48 0 0 0 468.2 868.1L766.3 521.0A66 66 0 0 0 716.3 412.0L482.2 412.0A42 42 0 0 0 440.7 447.9Z"/></clipPath>
+    <clipPath id="fcf"><path d="M639.7 194.2A48 48 0 0 0 555.8 155.9L257.7 503.0A66 66 0 0 0 307.7 612.0L541.8 612.0A42 42 0 0 0 583.3 576.1Z"/></clipPath>
+    <filter id="fs" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="30"/></filter>
+  </defs>
+  <path d="M384.3 829.8A48 48 0 0 0 468.2 868.1L766.3 521.0A66 66 0 0 0 716.3 412.0L482.2 412.0A42 42 0 0 0 440.7 447.9Z" fill="url(#fb)"/>
+  <path d="M384.3 829.8A48 48 0 0 0 468.2 868.1L766.3 521.0A66 66 0 0 0 716.3 412.0L482.2 412.0A42 42 0 0 0 440.7 447.9Z" clip-path="url(#fcb)" fill="none" stroke="url(#fe)" stroke-width="14"/>
+  <g clip-path="url(#fcb)"><path d="M639.7 194.2A48 48 0 0 0 555.8 155.9L257.7 503.0A66 66 0 0 0 307.7 612.0L541.8 612.0A42 42 0 0 0 583.3 576.1Z" fill="#000" filter="url(#fs)" opacity="0.4" transform="translate(10 8)"/></g>
+  <path d="M639.7 194.2A48 48 0 0 0 555.8 155.9L257.7 503.0A66 66 0 0 0 307.7 612.0L541.8 612.0A42 42 0 0 0 583.3 576.1Z" fill="url(#ff)"/>
+  <path d="M639.7 194.2A48 48 0 0 0 555.8 155.9L257.7 503.0A66 66 0 0 0 307.7 612.0L541.8 612.0A42 42 0 0 0 583.3 576.1Z" clip-path="url(#fcf)" fill="none" stroke="url(#fe)" stroke-width="14"/>
+</svg>

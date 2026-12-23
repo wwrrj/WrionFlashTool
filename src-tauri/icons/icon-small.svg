@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" data-snap="616">
+  <!-- Wrion FlashTool: the same two interlocked halves, as a bolt -->
+  <defs>
+    <linearGradient id="fb" gradientUnits="userSpaceOnUse" x1="860" y1="30" x2="512" y2="994"><stop offset="0" stop-color="#FF7E1C"/><stop offset="1" stop-color="#E24A08"/></linearGradient>
+    <linearGradient id="ff" gradientUnits="userSpaceOnUse" x1="164" y1="30" x2="512" y2="994"><stop offset="0" stop-color="#FFD65C"/><stop offset="1" stop-color="#FFAA22"/></linearGradient>
+    <linearGradient id="fe" gradientUnits="userSpaceOnUse" x1="0" y1="30" x2="0" y2="994"><stop offset="0" stop-color="rgba(255,255,255,0)"/><stop offset="0.5" stop-color="rgba(255,255,255,0)"/></linearGradient>
+    <clipPath id="fcb"><path d="M356.4 881.3A40 40 0 0 0 425.8 914.3L791.6 501.1A56 56 0 0 0 749.6 408.0L462.9 408.0A34 34 0 0 0 429.3 436.5Z"/></clipPath>
+    <clipPath id="fcf"><path d="M667.6 142.7A40 40 0 0 0 598.2 109.7L232.4 522.9A56 56 0 0 0 274.4 616.0L561.1 616.0A34 34 0 0 0 594.7 587.5Z"/></clipPath>
+    <filter id="fs" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="16"/></filter>
+  </defs>
+  <path d="M356.4 881.3A40 40 0 0 0 425.8 914.3L791.6 501.1A56 56 0 0 0 749.6 408.0L462.9 408.0A34 34 0 0 0 429.3 436.5Z" fill="url(#fb)"/>
+  <path d="M356.4 881.3A40 40 0 0 0 425.8 914.3L791.6 501.1A56 56 0 0 0 749.6 408.0L462.9 408.0A34 34 0 0 0 429.3 436.5Z" clip-path="url(#fcb)" fill="none" stroke="url(#fe)" stroke-width="14"/>
+  <g clip-path="url(#fcb)"><path d="M667.6 142.7A40 40 0 0 0 598.2 109.7L232.4 522.9A56 56 0 0 0 274.4 616.0L561.1 616.0A34 34 0 0 0 594.7 587.5Z" fill="#000" filter="url(#fs)" opacity="0.4" transform="translate(10 8)"/></g>
+  <path d="M667.6 142.7A40 40 0 0 0 598.2 109.7L232.4 522.9A56 56 0 0 0 274.4 616.0L561.1 616.0A34 34 0 0 0 594.7 587.5Z" fill="url(#ff)"/>
+  <path d="M667.6 142.7A40 40 0 0 0 598.2 109.7L232.4 522.9A56 56 0 0 0 274.4 616.0L561.1 616.0A34 34 0 0 0 594.7 587.5Z" clip-path="url(#fcf)" fill="none" stroke="url(#fe)" stroke-width="14"/>
+</svg>
